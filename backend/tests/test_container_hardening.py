@@ -61,7 +61,7 @@ async def test_non_admin_cannot_deploy_compatibility(monkeypatch):
     from api.routers import apps
     monkeypatch.setattr(apps, "auth_check", AsyncMock())
     monkeypatch.setattr(apps, "check_permission", AsyncMock())
-    monkeypatch.setattr(apps.users_crud, "get_user_by_name", AsyncMock(return_value=SimpleNamespace(is_superuser=False)))
+    monkeypatch.setattr(apps, "require_session_admin", AsyncMock(side_effect=HTTPException(403)))
     deploy = AsyncMock()
     monkeypatch.setattr(apps.actions, "deploy_app", deploy)
     authorization = SimpleNamespace(get_jwt_subject=AsyncMock(return_value="operator"))

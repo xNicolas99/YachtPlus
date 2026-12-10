@@ -104,7 +104,7 @@ async def test_self_restart_branch_schedules_by_name():
         MockDockerCls.return_value.__aexit__ = fake_aexit
 
         result = await apps_actions.app_action(
-            "yachtplus", "restart", background_tasks=fake_background
+            "yachtplus", "restart", background_tasks=fake_background, allow_self_restart=True
         )
 
     assert result == [{"name": "yachtplus"}]

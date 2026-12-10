@@ -18,6 +18,7 @@ const state = {
   status: "",
   username: localStorage.getItem("username") || "",
   authDisabled: null,
+  account: null,
   // Three-valued: true once we've seen setup is done, false once we've
   // confirmed it isn't, null while we don't know yet. Persisted in
   // localStorage so a reload while gunicorn is mid-boot (or any other
@@ -36,6 +37,7 @@ const getters = {
   getUsername: state => state.username,
   isSetup: state => state.isSetup,
   authDisabled: state => state.authDisabled,
+  isAdministrator: state => state.account?.is_superuser === true,
   setupStep: state => state.setupStep,
   setupQrCode: state => state.setupQrCode
 };
@@ -237,6 +239,7 @@ const mutations = {
   [AUTH_SUCCESS]: (state, resp) => {
     state.status = "success";
     state.username = resp.data.username;
+    if (typeof resp.data.is_superuser === "boolean") state.account = resp.data;
     if (resp.data.authDisabled) {
       state.authDisabled = true;
     }
@@ -255,6 +258,7 @@ const mutations = {
     state.refreshToken = "";
     state.username = "";
     state.authDisabled = null;
+    state.account = null;
     state.status = "";
     state.setupSecret = null;
     state.setupQrCode = null;

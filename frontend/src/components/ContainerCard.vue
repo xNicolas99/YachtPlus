@@ -8,21 +8,19 @@
             <router-link :to="{ path: `/apps/${encodeURIComponent(container.name)}/info` }" :title="container.name">{{ container.name }}</router-link>
           </h3>
           <div class="container-card__status">
-            <span>{{ statusLabel }}</span><span v-if="stale" class="yp-tag">Snapshot</span>
+            <span>{{ statusLabel }}</span><span v-if="protectedTarget">Infrastructure</span><span v-if="stale" class="yp-tag">Snapshot</span>
           </div>
         </div>
       </div>
       <div class="actions d-flex ml-2">
-        <v-btn icon size="small" variant="text" :aria-label="`View logs for ${container.name}`" title="View logs" @click.stop="$emit('logs', container.name)"><v-icon>mdi-file-document-outline</v-icon></v-btn>
-        <v-menu location="bottom end">
+        <v-btn v-if="account?.is_superuser" icon size="small" variant="text" :aria-label="`View logs for ${container.name}`" title="View logs" @click.stop="$emit('logs', container.name)"><v-icon>mdi-file-document-outline</v-icon></v-btn>
+        <v-menu v-if="availableActions.length" location="bottom end">
           <template #activator="{ props }">
             <v-btn v-bind="props" icon size="small" variant="text" :disabled="busy" :loading="busy" :aria-label="`Actions for ${container.name}`" title="Container actions" @click.stop><v-icon>mdi-dots-vertical</v-icon></v-btn>
           </template>
           <v-list density="compact" width="180">
-            <v-list-item :disabled="busy" prepend-icon="mdi-restart" @click="$emit('action', 'restart')">Restart</v-list-item>
-            <v-list-item :disabled="busy" :prepend-icon="state.Status === 'running' ? 'mdi-stop' : 'mdi-play'" @click="$emit('action', state.Status === 'running' ? 'stop' : 'start')">{{ state.Status === 'running' ? 'Stop' : 'Start' }}</v-list-item>
-            <v-divider />
-            <v-list-item :disabled="busy" prepend-icon="mdi-delete" color="error" @click="$emit('action', 'remove')">Remove</v-list-item>
+            <v-list-item v-for="action in availableActions" :key="action.value" :disabled="busy" :prepend-icon="action.icon"
+              :color="action.value === 'remove' ? 'error' : undefined" @click="$emit('action', action.value)">{{ action.label }}</v-list-item>
           </v-list>
         </v-menu>
       </div>
@@ -50,6 +48,7 @@
 
 <script>
 import { containerHealth } from "@/utils/containerViews";
+import { canOperate, isInfrastructure } from "@/utils/containerAccess";
 
 export default {
   name: "ContainerCard",
@@ -60,6 +59,17 @@ export default {
   emits: ["logs", "action"],
   computed: {
     state() { return this.container.State || {}; },
+    account() { return this.$store?.state?.auth?.account; },
+    protectedTarget() { return isInfrastructure(this.container); },
+    availableActions() {
+      if (this.protectedTarget) return [];
+      return [
+        this.state.Status === "running"
+          ? { value: "stop", icon: "mdi-stop", label: "Stop" } : { value: "start", icon: "mdi-play", label: "Start" },
+        { value: "restart", icon: "mdi-restart", label: "Restart" },
+        { value: "remove", icon: "mdi-delete-outline", label: "Remove" },
+      ].filter(action => canOperate(this.account, action.value));
+    },
     needsAttention() {
       return containerHealth(this.container) === "unhealthy" || ["restarting", "dead"].includes(this.state.Status) || this.state.OOMKilled ||
         (this.state.Status === "exited" && Number(this.state.ExitCode) > 0);

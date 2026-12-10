@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.1.2] - 2026-12-10 09:39 CET — Run R-030: Audit-Fixes und Container-Arbeitsbereich
+
+- **Commit** — Dieser Commit, Basis `d8ccef1`.
+- **Geändert** — YP-01 bis YP-07. Docker-Verwaltungsnetz und Infrastruktur gegen Workload-Aktionen gesperrt. Compose führt das geprüfte, effektive Projektmodell aus. Container-Metadaten sind standardmäßig reduziert. Terminal, Rohkonfiguration, Compose-YAML, Logs und Diagnose-Exporte erfordern eine aktuelle Admin-Sitzung. Laufende SSE-Streams prüfen die Sitzung und Netzpolicy nach.
+- **Backups** — Neue Archive erhalten numerische UID/GID. Planrevision, Zeitfenster und Task werden gemeinsam gespeichert. Löschmarker und Restore-Claim schützen dieselbe Archivzeile. Abgebrochene Löschvorgänge lassen sich fortsetzen.
+- **Public-Betrieb** — Freigabe über einen vertrauenswürdigen HTTPS-Zugang. Außerhalb des App-Loopbacks wird bei öffentlicher Freigabe TLS erzwungen. Vor dem Upgrade den Proxy konfigurieren. Alte Archive mit bereits normalisierter UID/GID behalten die im Archiv vorhandenen Werte.
+- **UI** — Rollenbezogene Navigation, getrennte Übersicht/Metriken/Logs/Prozesse, direkte Links, gezieltes Laden von Streams und neu angeordnete Aktionen. Die Navigation bündelt Compose, Backups und Tasks nach Arbeitsbereich.
+- **Ergebnis** — 1.090 Backend-, 347 Frontend- und 67 Skripttests plus 91 Subtests bestanden. Produktionsbuild und Bundle-Gates, Image-Smoke, beide Compose-Konfigurationen und SQLite-Upgrade frisch sowie von 3.1.1 mit Downgrade und erneutem Upgrade bestanden. Isolierter Docker-Stack mit Fail2ban, Netzwerk- und Rollengrenzen, Entzug eines laufenden SSE-Streams, echter Restore mit unveränderter UID/GID, Backup-Slot-Retry und echtem TLS/WSS bestanden. Die Containeransicht wurde in Chromium auf Desktop und Mobilgeräten geprüft.
+- **Image** — Lokal `yachtplus:audit-fixes`, Linux amd64, 482.302.010 Bytes, Image-ID `sha256:d15b0c6f92b668bcf9bb3100097554830e46bb075e9f965ee80d839d075ab176`. Das Image meldet Version 3.1.2.
+- **Aufgeräumt** — Isolierte Stacks und Test-Volumes entfernt. Prüfprotokolle und Browserbilder für die Abnahme erhalten.
+- **Offen** — Remote-CI, Multiarch und PostgreSQL/MySQL wurden in diesem Lauf nicht ausgeführt.
+
 ## [3.1.1] - 2026-10-27 10:43 CET — Run R-029: Automatische versionierte Releases
 
 - Commit: dieser Commit; Ausgangsstand `952803c` (3.1.0).

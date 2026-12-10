@@ -71,6 +71,14 @@ async def require_superuser(Authorize: get_auth_wrapper, db: AsyncSession) -> Us
     return user
 
 
+async def require_session_admin(Authorize, db: AsyncSession) -> User:
+    """Require a current administrator session for interactive diagnostics."""
+    user = await require_superuser(Authorize, db)
+    if getattr(Authorize, "is_api_key", lambda: False)():
+        raise HTTPException(403, "An administrator session is required.")
+    return user
+
+
 async def check_permission(permission_name: str, Authorize: get_auth_wrapper, db: AsyncSession):
     """
     Checks if the current user has the specified permission.

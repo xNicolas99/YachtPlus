@@ -369,7 +369,7 @@ async def test_terminal_stream_resize_input_and_disconnect(monkeypatch):
         await asyncio.Event().wait()
     stream=SimpleNamespace(read_out=AsyncMock(side_effect=output),write_in=AsyncMock(),close=AsyncMock())
     execution=SimpleNamespace(id="exec-id",start=MagicMock(return_value=stream),resize=AsyncMock())
-    container=SimpleNamespace(exec=AsyncMock(return_value=execution))
+    container=SimpleNamespace(show=AsyncMock(return_value={}), exec=AsyncMock(return_value=execution))
     docker=SimpleNamespace(containers=SimpleNamespace(get=AsyncMock(return_value=container)),close=AsyncMock())
     monkeypatch.setattr(containers.aiodocker,"Docker",lambda **_:docker)
     ws=SimpleNamespace(accept=AsyncMock(),cookies={},send_json=AsyncMock(),send_bytes=AsyncMock(),close=AsyncMock(),

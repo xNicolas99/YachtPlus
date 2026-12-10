@@ -90,7 +90,7 @@ def required_permission(kind, action=None):
     elif kind == "image.pull" and action in (None, "update"):
         permission = "superuser"
     elif kind == "container.deploy":
-        permission = "perm_restart" if action == "edit" else "perm_start"
+        permission = "superuser" if action == "edit" else "perm_start"
     else:
         permission = None
     if not permission:
@@ -170,7 +170,10 @@ async def _builtin_runner(operation, report):
             await apps.app_update(operation.resource)
         else:
             handoff = BackgroundTasks()
-            await apps.app_action(operation.resource, operation.action, handoff)
+            if operation.action == "restart" and actor.is_superuser:
+                await apps.app_action(operation.resource, operation.action, handoff, allow_self_restart=True)
+            else:
+                await apps.app_action(operation.resource, operation.action, handoff)
             if handoff.tasks:
                 await report("Restart requested; reconnect to verify")
                 await handoff()
@@ -246,7 +249,7 @@ async def _execute(operation, runner):
         return Outcome(error=message, status_code=code)
 
 
-async def submit_operation(db, *, kind, resource, actor, action=None, runner=None, before_commit=None):
+async def submit_operation(db, *, kind, resource, actor, action=None, runner=None, before_commit=None, prepare=None):
     """Commit and enqueue work; only code-owned closures may supply a runner.
 
     Callers must authorize the operation before submitting. Account identity and
@@ -269,13 +272,15 @@ async def submit_operation(db, *, kind, resource, actor, action=None, runner=Non
                               retry_supported=runner is None,
                               worker_id=_worker_id, heartbeat_at=_utcnow(),
                               status="queued", phase="Waiting for a worker")
-        db.add(operation)
         try:
+            if prepare:
+                await prepare()
+            db.add(operation)
             await db.flush()
             if before_commit:
                 before_commit(operation)
             await db.commit()
-        except Exception:
+        except (Exception, asyncio.CancelledError):
             await db.rollback()
             raise
         task = asyncio.create_task(_execute(operation, runner), name="operation-" + operation.id)

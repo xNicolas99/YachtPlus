@@ -73,8 +73,10 @@ serialized across API processes. Navigating away or closing the browser warns
 about unsaved edits; draft YAML remains in memory rather than browser storage.
 
 Preview and raw YAML writes require an active administrator and reject API keys.
-The existing write endpoint remains compatible with clients that do not send the
-optional preview token. Saving does not itself recreate running services.
+The existing write endpoint accepts clients without the optional preview token.
+Saving does not recreate running services. When an action runs, YachtPlus checks
+the effective Compose model for protected services and networks and executes
+that inspected model.
 
 ## Volume backups and restoration
 
@@ -102,15 +104,20 @@ separately on its schedule.
 
 The restore wizard verifies the checksum and contents, requires a **new** volume
 name, and asks for confirmation. An existing destination is refused, including
-concurrent creation detected through transaction labels. Restored ownership is
-normalized to UID/GID `1000:1000`; application permissions must be compatible.
-Check the new volume with the application before switching it into production.
-The source volume is never replaced. Active restores protect their source archive
-from ordinary deletion and retention cleanup.
+concurrent creation detected through transaction labels. New archives retain
+numeric UID/GID and strip setuid/setgid bits. Archives made by older releases
+may already contain ownership normalized to 1000:1000, and a restore cannot
+recover owners that were absent from the archive. Verify the restored volume
+with the application before switching to it.
+
+An admitted restore protects its archive from retention and manual deletion.
+Deletion first records its intent, then removes the file. If it is interrupted,
+select **Retry deletion** for the entry in Backups.
 
 Daily schedules specify a UTC hour/minute and keep the newest 1–30 completed
 archives for that volume, including manually created archives. They run while
-YachtPlus is available. Retention runs after a successful scheduled backup. An
+YachtPlus is available. If submission fails, the same eligible slot can be
+retried. Retention runs after a successful scheduled backup. An
 administrator credential/permission change invalidates the schedule's approval;
 review and save it again. A failed scan, full queue or failed archive is shown
 rather than reported as success. Delete an unwanted schedule explicitly.

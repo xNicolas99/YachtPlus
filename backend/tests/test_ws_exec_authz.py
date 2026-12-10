@@ -109,17 +109,17 @@ async def test_ws_exec_rejects_inactive_user(setup_db):
 
 
 @pytest.mark.asyncio
-async def test_ws_exec_rejects_user_without_perm_start(setup_db):
-    await _add_user(setup_db, "noperm")
+async def test_ws_exec_rejects_operator_with_perm_start(setup_db):
+    await _add_user(setup_db, "noperm", perm_start=True)
     token = _token({"sub": "noperm"})
     ws = _make_ws(token=token)
     await container_exec_websocket(ws, "any", shell="/bin/sh")
-    ws.send_json.assert_awaited_with({"error": "Forbidden: missing permission"})
+    ws.send_json.assert_awaited_with({"error": "An administrator session is required."})
 
 
 @pytest.mark.asyncio
 async def test_ws_exec_permits_authorised_user(setup_db, monkeypatch):
-    await _add_user(setup_db, "ops", perm_start=True)
+    await _add_user(setup_db, "ops", is_superuser=True)
     from api.routers import containers as _containers_module
     object.__setattr__(_containers_module.settings, "DOCKER_HOST", "unix:///var/run/docker.sock")
     token = _token({"sub": "ops"})

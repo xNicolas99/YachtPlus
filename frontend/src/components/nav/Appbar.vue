@@ -77,7 +77,7 @@
             <v-list-item-title>Account settings</v-list-item-title>
           </v-list-item>
 
-          <v-list-item :to="{ path: '/settings/info' }" prepend-icon="mdi-cog-outline">
+          <v-list-item v-if="$store.getters['auth/isAdministrator']" :to="{ path: '/settings/info' }" prepend-icon="mdi-cog-outline">
             <v-list-item-title>Server settings</v-list-item-title>
           </v-list-item>
 

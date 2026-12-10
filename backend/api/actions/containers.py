@@ -49,7 +49,8 @@ async def get_containers():
             result = []
             for c in containers:
                 c_dict = c._container if hasattr(c, '_container') else c
-                result.append(c_dict)
+                from api.actions.apps import public_app
+                result.append(public_app(c_dict))
             return result
         except Exception as e:
             logger.exception("Error fetching containers")

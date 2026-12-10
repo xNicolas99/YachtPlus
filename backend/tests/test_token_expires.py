@@ -10,6 +10,7 @@ class _FakeRequest:
     def __init__(self):
         self.url = type("Url", (), {"scheme": "http"})()
         self.headers = {}
+        self.scope = {"scheme": "http"}
 
 
 class _FakeResponse:

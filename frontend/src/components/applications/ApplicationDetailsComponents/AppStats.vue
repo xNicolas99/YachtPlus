@@ -7,6 +7,7 @@
     >
       Start the app to view stats
     </v-card-text>
+    <v-card-text v-else-if="!stats.time.length" class="yp-muted">Waiting for the first Docker sample…</v-card-text>
     <div v-else>
       <v-card color="foreground" flat>
         <v-card-title>

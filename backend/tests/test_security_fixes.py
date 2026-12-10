@@ -235,5 +235,6 @@ async def test_get_app_allowed_with_perm_start(db):
             Authorize=MockAuth("reader"),
             db=db,
         )
-    assert result == {"name": "demo"}
+    assert result["name"] == "demo"
+    assert result["Config"] == {"Image": "", "Labels": {}}
     ga.assert_awaited_once()

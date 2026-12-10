@@ -117,6 +117,8 @@ def _edit_container_locked(client, original, launch_options):
         preserved = replacement_config(attributes)
     except ValueError as error:
         raise HTTPException(409, str(error)) from None
+    from api.utils.docker_infrastructure import assert_workload_networks
+    assert_workload_networks(client, attributes)
     _reuse_volume_names(options, attributes)
     if attributes.get("Config", {}).get("Healthcheck"):
         options["healthcheck"] = copy.deepcopy(attributes["Config"]["Healthcheck"])

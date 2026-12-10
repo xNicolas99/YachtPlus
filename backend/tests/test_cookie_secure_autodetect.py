@@ -23,9 +23,11 @@ from api.auth.jwt import AuthWrapper
 
 class _Req:
     """Minimal request stand-in: configurable scheme and headers."""
-    def __init__(self, scheme="http", headers=None):
+    def __init__(self, scheme="http", headers=None, peer="127.0.0.1"):
         self.url = type("U", (), {"scheme": scheme})()
         self.headers = headers or {}
+        self.scope = {"scheme": scheme, "client": (peer, 50000),
+                      "headers": [(key.encode(), value.encode()) for key, value in self.headers.items()]}
 
 
 def _capture():
@@ -67,14 +69,11 @@ def test_x_forwarded_proto_https_marks_secure(monkeypatch):
     assert resp._captured["secure"] is True
 
 
-def test_x_forwarded_proto_first_hop_wins(monkeypatch):
-    """The header can be a comma list when multiple proxies prepend
-    their own scheme — the leftmost entry is the original client."""
+def test_ambiguous_x_forwarded_proto_is_ignored(monkeypatch):
     monkeypatch.setattr("api.auth.jwt.settings.SECURE_COOKIES", None)
     wrapper = AuthWrapper(_Req(scheme="http", headers={"x-forwarded-proto": "https, http"}))
-    resp = _capture()
-    wrapper.set_access_cookies("tok", resp)
-    assert resp._captured["secure"] is True
+    assert wrapper._resolve_secure_flag() is False
+
 
 
 def test_explicit_true_forces_secure_even_over_http(monkeypatch):

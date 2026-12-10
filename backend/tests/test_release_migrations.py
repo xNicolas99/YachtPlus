@@ -14,7 +14,7 @@ import api.db.models  # noqa: F401 - register all mapped tables
 
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
-HEAD = "20261027_0003"
+HEAD = "20261210_0001"
 
 
 @pytest.mark.parametrize(

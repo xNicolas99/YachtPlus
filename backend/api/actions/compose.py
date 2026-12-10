@@ -56,21 +56,41 @@ def _run_compose_command(command_args, cwd, env_vars):
     if any((directory / name).is_symlink() for name in filenames):
         raise HTTPException(400, "Compose file cannot be a symlink")
     selected = find_yml_files(str(directory)).get(directory.name)
-    cmd = ["docker", "compose"] + (["-f", selected] if selected else []) + command_args
-    logger.info(f"Executing: {' '.join(cmd)} in {cwd}")
+    if not selected:
+        raise HTTPException(404, "Compose file not found.")
+    base_command = ["docker", "compose", "--project-directory", str(directory)]
+    logger.info("Executing Compose %s in %s", command_args[0], cwd)
 
     try:
-        result = subprocess.run(
-            cmd,
+        # Validate what Compose will actually use, including interpolation,
+        # project name overrides and external network aliases.
+        rendered = subprocess.run(
+            [*base_command, "-f", selected, "config", "--format", "json"],
             cwd=cwd,
             env=env_vars,
             check=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            capture_output=True,
             text=True,
-            timeout=600,  # cap long-running compose ops (pull, build)
+            timeout=30,
+        )
+        config = json.loads(rendered.stdout)
+        _assert_workload_project(config)
+
+        # Execute the inspected model from stdin. Compose interpolates even a
+        # normalized model, so escape literal dollars in resolved values.
+        result = subprocess.run(
+            [*base_command, "-p", config["name"], "-f", "-", *command_args],
+            input=json.dumps(config).replace("$", "$$"),
+            cwd=cwd,
+            env=env_vars,
+            check=True,
+            capture_output=True,
+            text=True,
+            timeout=600,
         )
         return result.stdout.strip() if result.stdout else (result.stderr.strip() if result.stderr else "No Output")
+    except HTTPException:
+        raise
     except subprocess.CalledProcessError as e:
         logger.error(
             "Command failed in %r (exit %s): stderr=%s",
@@ -90,6 +110,40 @@ def _run_compose_command(command_args, cwd, env_vars):
             status_code=500,
             detail="An unexpected error occurred while running the compose command.",
         )
+
+def _assert_workload_project(config):
+    from api.utils.docker_client import sync_docker_client
+    from api.utils.docker_infrastructure import (
+        RESERVED_LABELS, assert_workload_network, assert_workload_target, read_self_id,
+    )
+
+    project = config["name"]
+    settings = get_settings()
+    self_id = read_self_id()
+    with sync_docker_client() as client:
+        for network in (config.get("networks") or {}).values():
+            assert_workload_network(client, network.get("name"), creating=True)
+
+        for service in config["services"].values():
+            if RESERVED_LABELS.intersection(service.get("labels") or {}):
+                raise HTTPException(409, "YachtPlus infrastructure labels are reserved.")
+            mode = service.get("network_mode") or ""
+            if not mode.startswith("service:"):
+                assert_workload_network(client, mode, creating=True)
+            build = service.get("build")
+            if isinstance(build, dict):
+                assert_workload_network(client, build.get("network"), creating=True)
+            if service.get("container_name"):
+                try:
+                    container = client.containers.get(service["container_name"])
+                except docker.errors.NotFound:
+                    pass
+                else:
+                    assert_workload_target(container.attrs, settings.DOCKER_HOST, self_id)
+
+        for container in client.containers.list(all=True, filters={"label": f"com.docker.compose.project={project}"}):
+            assert_workload_target(container.attrs, settings.DOCKER_HOST, self_id)
+
 
 # Whitelist of docker-compose subcommands we ever pass through. The router
 # already validates the same set, but enforcing it again here gives us
@@ -590,6 +644,7 @@ async def generate_support_bundle(project_name):
             stream,
             media_type="application/x-zip-compressed",
             headers={
-                "Content-Disposition": f"attachment;filename={project_name}_bundle.zip"
+                "Content-Disposition": f"attachment;filename={project_name}_bundle.zip",
+                "Cache-Control": "no-store",
             },
         )

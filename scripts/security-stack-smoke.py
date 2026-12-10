@@ -162,8 +162,10 @@ print(json.dumps(result))
         executable = 'python3' if service == 'fail2ban' else 'python'
         return self.compose('exec', '-T', service, executable, '-c', source)
 
-    def forwarded_probe(self, source, path='/', method='GET', body=None, upgrade=False, cookie=False):
+    def forwarded_probe(self, source, path='/', method='GET', body=None, upgrade=False, cookie=False, https=True):
         headers = {'Host': 'localhost', 'X-Forwarded-For': source}
+        if https:
+            headers['X-Forwarded-Proto'] = 'https'
         if body is not None:
             headers['Content-Type'] = 'application/json'
         if upgrade:
@@ -266,6 +268,9 @@ print(json.dumps(result))
         self.wait('LAN unban', lambda: self.forwarded_probe(LAN)['status'] == 200, timeout=20)
 
         self.policy(True)
+        self.expect(PUBLIC, '/', 403, https=False)
+        self.expect(PUBLIC, '/api/setup/status', 403, https=False)
+        self.expect(PUBLIC, '/api/containers/smoke/exec', 403, https=False, upgrade=True)
         self.expect(PUBLIC, '/', 200)
         self.jail('set', 'yachtplus', 'banip', PUBLIC)
         self.wait('public ban enforcement', lambda: self.forwarded_probe(PUBLIC)['status'] == 403, timeout=20)

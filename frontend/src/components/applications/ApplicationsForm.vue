@@ -1179,7 +1179,7 @@ export default {
         }
       } else if (this.$route.params.appName) {
         const appName = this.$route.params.appName;
-        const app = await this.readApp(appName);
+        const app = await this.readApp({ name: appName, includeSensitive: true });
         this.form = {
           name: app.name || "",
           image: app.Config.Labels?.['local.yachtplus.update.image'] || app.Config.Image || "",

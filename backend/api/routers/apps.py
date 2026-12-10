@@ -1,6 +1,5 @@
 from fastapi import APIRouter, Depends, status, Request, BackgroundTasks, HTTPException, Response
 from fastapi.responses import JSONResponse
-from sse_starlette.sse import EventSourceResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 import asyncio
 
@@ -10,10 +9,10 @@ from api.utils.auth import get_db
 import api.actions.apps as actions
 from api.settings import get_settings
 settings = get_settings()
-from api.auth.auth import auth_check, check_permission
+from api.auth.auth import auth_check, check_permission, require_session_admin
 from api.utils.apps import calculate_cpu_percent, calculate_cpu_percent2, format_bytes, merge_template
 from api.utils.security import limiter
-import api.db.crud.users as users_crud
+from api.utils.protected_stream import protected_event_source
 
 from api.auth.jwt import get_auth_wrapper
 from api.utils.audit import log_activity
@@ -121,16 +120,6 @@ def _validate_deploy_template(template: "schemas.DeployForm") -> None:  # type: 
             )
 
 
-async def _require_superuser(Authorize, db: AsyncSession) -> None:
-    await auth_check(Authorize)
-    username = await Authorize.get_jwt_subject()
-    if not username:
-        raise HTTPException(status_code=401, detail="Not logged in.")
-    user = await users_crud.get_user_by_name(db=db, username=username)
-    if not user or not user.is_superuser or not user.is_active:
-        raise HTTPException(status_code=403, detail="Superuser required.")
-
-
 router = APIRouter()
 
 
@@ -164,18 +153,21 @@ async def all_sse_stats(
     await auth_check(Authorize)
     await check_permission("perm_start", Authorize, db)
     stat_generator = actions.all_stat_generator(request)
-    return EventSourceResponse(stat_generator)
+    return protected_event_source(request, stat_generator)
 
 @router.get("/{app_name}")
-async def get_container_details(app_name, Authorize: get_auth_wrapper = Depends(get_auth_wrapper), db: AsyncSession = Depends(get_db)):
-    # get_app() returns the full container inspect payload, including
-    # Config.Env — container env vars regularly carry passwords and API
-    # keys. Gate behind perm_start (the read floor), same as logs/
-    # processes/stats, so a bare authenticated session can't scrape
-    # secrets out of every managed container.
+async def get_container_details(
+    app_name,
+    Authorize: get_auth_wrapper = Depends(get_auth_wrapper),
+    db: AsyncSession = Depends(get_db),
+    include_sensitive: bool = False,
+):
+    if include_sensitive:
+        await require_session_admin(Authorize, db)
+        return JSONResponse(await actions.get_app(app_name=app_name), headers={"Cache-Control": "no-store"})
     await auth_check(Authorize)
     await check_permission("perm_start", Authorize, db)
-    return await actions.get_app(app_name=app_name)
+    return actions.public_app(await actions.get_app(app_name=app_name))
 
 
 @router.get("/{app_name}/processes", response_model=schemas.Processes)
@@ -184,11 +176,7 @@ async def get_container_processes(
     Authorize: get_auth_wrapper = Depends(get_auth_wrapper),
     db: AsyncSession = Depends(get_db),
 ):
-    # /proc-derived process listings expose command lines (often containing
-    # secrets passed via flags). Gate behind perm_start so only operators
-    # who can already control the container can read them.
-    await auth_check(Authorize)
-    await check_permission("perm_start", Authorize, db)
+    await require_session_admin(Authorize, db)
     return await actions.get_app_processes(app_name=app_name)
 
 
@@ -200,7 +188,7 @@ async def get_support_bundle(
 ):
     # Support bundles bundle env vars, config files and full container
     # inspect output — restrict to superusers.
-    await _require_superuser(Authorize, db)
+    await require_session_admin(Authorize, db)
     return await actions.generate_support_bundle(app_name)
 
 
@@ -252,6 +240,14 @@ async def container_actions(app_name, action, background_tasks: BackgroundTasks,
             action, app_name, e, exc_info=True,
         )
 
+    if action == "restart":
+        try:
+            await require_session_admin(Authorize, db)
+        except HTTPException as error:
+            if error.status_code != 403:
+                raise
+        else:
+            return await actions.app_action(app_name, action, background_tasks, allow_self_restart=True)
     return await actions.app_action(app_name, action, background_tasks)
 
 @router.post("/deploy", response_model=schemas.DeployLogs)
@@ -261,7 +257,7 @@ async def deploy_app(template: schemas.DeployForm, Authorize: get_auth_wrapper =
     await check_permission("perm_start", Authorize, db)
 
     if template.edit:
-        await check_permission("perm_restart", Authorize, db)
+        await require_session_admin(Authorize, db)
 
     # If template_id is provided, fetch defaults from DB and merge.
     if template.template_id:
@@ -283,7 +279,7 @@ async def deploy_app(template: schemas.DeployForm, Authorize: get_auth_wrapper =
     _validate_deploy_template(template)
 
     if template.security_profile == "image-default":
-        await _require_superuser(Authorize, db)
+        await require_session_admin(Authorize, db)
 
     result = await actions.deploy_app(template=template)
 
@@ -309,12 +305,8 @@ async def logs(
     Authorize: get_auth_wrapper = Depends(get_auth_wrapper),
     db: AsyncSession = Depends(get_db),
 ):
-    # Container stdout/stderr regularly contains secrets, tokens and
-    # credentials printed during boot. Gate behind perm_start.
-    await auth_check(Authorize)
-    await check_permission("perm_start", Authorize, db)
-    log_generator = actions.log_generator(request, app_name)
-    return EventSourceResponse(log_generator)
+    await require_session_admin(Authorize, db)
+    return protected_event_source(request, actions.log_generator(request, app_name), administrator=True)
 
 
 @router.get("/{app_name}/stats")
@@ -329,4 +321,4 @@ async def sse_stats(
     await auth_check(Authorize)
     await check_permission("perm_start", Authorize, db)
     stat_generator = actions.stat_generator(request, app_name)
-    return EventSourceResponse(stat_generator)
+    return protected_event_source(request, stat_generator)

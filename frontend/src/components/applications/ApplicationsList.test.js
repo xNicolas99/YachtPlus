@@ -49,7 +49,7 @@ const flush = async () => { for (let index = 0; index < 5; index++) { await Vue.
 
 function mount(query = {}, readResult = true) {
   const store = createStore({ modules: {
-    auth: { namespaced: true, state: () => ({ username: 'alice' }) },
+    auth: { namespaced: true, state: () => ({ username: 'alice', account: { is_superuser: true } }) },
     snackbar: { namespaced: true, mutations: { setErr: vi.fn() } },
     apps: {
       namespaced: true,

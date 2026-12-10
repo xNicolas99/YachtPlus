@@ -105,122 +105,30 @@
 
         <template v-slot:item.name="{ item }">
           <div class="namecell">
-            <v-menu
-              :close-on-click="true"
-              :close-on-content-click="true"
-             
-            >
-              <template v-slot:activator="{ props }">
-                <v-btn icon size="small" v-bind="props" class="" aria-label="Application Actions" title="Application Actions">
-                  <v-icon>mdi-chevron-down</v-icon>
+            <v-menu v-if="canManage || rowActions(item).length">
+              <template #activator="{ props }">
+                <v-btn icon size="small" variant="text" v-bind="props" aria-label="Container actions">
+                  <v-icon>mdi-dots-horizontal</v-icon>
                 </v-btn>
               </template>
               <v-list color="foreground" density="compact">
-                <!-- Inspect Group -->
-                <v-list-subheader>Inspect</v-list-subheader>
-                <v-list-item @click="viewLogs(item)">
-                  <span>
-                    <v-icon>mdi-text-box-search-outline</v-icon>
-                  </span>
-                  <v-list-item-title>View Logs</v-list-item-title>
+                <v-list-item v-if="canManage" prepend-icon="mdi-text-box-outline" @click="viewLogs(item)">
+                  <v-list-item-title>View logs</v-list-item-title>
                 </v-list-item>
-
-                <v-tooltip location="left" v-if="item.State.Status !== 'running'">
-                  <template v-slot:activator="{ props }">
-                    <div v-bind="props">
-                      <v-list-item disabled>
-                        <span>
-                          <v-icon>mdi-console</v-icon>
-                        </span>
-                        <v-list-item-title>Open Shell</v-list-item-title>
-                      </v-list-item>
-                    </div>
-                  </template>
-                  <span>Container must be running to open shell</span>
-                </v-tooltip>
-                <v-list-item v-else @click="openTerminal(item)">
-                  <span>
-                    <v-icon>mdi-console</v-icon>
-                  </span>
-                  <v-list-item-title>Open Shell</v-list-item-title>
+                <v-list-item v-if="canManage && !isInfrastructure(item)" prepend-icon="mdi-console"
+                  :disabled="item.State.Status !== 'running'" @click="openTerminal(item)">
+                  <v-list-item-title>Open terminal</v-list-item-title>
                 </v-list-item>
-
-                <v-divider></v-divider>
-
-                <!-- Management Group -->
-                <v-list-subheader>Management</v-list-subheader>
-                <v-list-item @click="editClick({ Name: item.name })">
-                  <span>
-                    <v-icon>mdi-file-document-edit-outline</v-icon>
-                  </span>
-                  <v-list-item-title>Edit</v-list-item-title>
+                <v-list-item v-if="canManage && !isInfrastructure(item)" prepend-icon="mdi-pencil-outline" @click="editClick({ Name: item.name })">
+                  <v-list-item-title>Edit container</v-list-item-title>
                 </v-list-item>
-                <v-list-item
-                  v-if="!item.Config.Image.includes('yachtplus')"
-                  @click="Update(item.name)"
-                >
-                  <span>
-                    <v-icon>mdi-update</v-icon>
-                  </span>
-                  <v-list-item-title>Update</v-list-item-title>
-                </v-list-item>
-
-                <v-divider></v-divider>
-
-                <!-- Control Group -->
-                <v-list-subheader>Control</v-list-subheader>
-                <v-list-item
-                  @click="AppAction({ Name: item.name, Action: 'start' })"
-                >
-                  <span>
-                    <v-icon>mdi-play</v-icon>
-                  </span>
-                  <v-list-item-title>Start</v-list-item-title>
-                </v-list-item>
-                <v-list-item
-                  @click="AppAction({ Name: item.name, Action: 'stop' })"
-                >
-                  <span>
-                    <v-icon>mdi-stop</v-icon>
-                  </span>
-                  <v-list-item-title>Stop</v-list-item-title>
-                </v-list-item>
-                <v-list-item
-                  @click="AppAction({ Name: item.name, Action: 'restart' })"
-                >
-                  <span>
-                    <v-icon>mdi-refresh</v-icon>
-                  </span>
-                  <v-list-item-title>Restart</v-list-item-title>
-                </v-list-item>
-                <v-list-item
-                  @click="AppAction({ Name: item.name, Action: 'kill' })"
-                >
-                  <span>
-                    <v-icon>mdi-fire</v-icon>
-                  </span>
-                  <v-list-item-title>Kill</v-list-item-title>
-                </v-list-item>
-
-                <v-divider></v-divider>
-
-                <!-- Danger Zone Group -->
-                <v-list-subheader class="error--text">Danger Zone</v-list-subheader>
-                <v-list-item
-                  @click="
-                    selectedApp = item;
-                    removeDialog = true;
-                  "
-                >
-                  <span>
-                    <v-icon color="error">mdi-delete</v-icon>
-                  </span>
-                  <v-list-item-title class="error--text"
-                    >Remove</v-list-item-title
-                  >
+                <v-list-item v-for="action in rowActions(item)" :key="action.value" :prepend-icon="action.icon"
+                  :color="action.value === 'remove' ? 'error' : undefined" @click="handleRowAction(item, action.value)">
+                  <v-list-item-title>{{ action.label }}</v-list-item-title>
                 </v-list-item>
               </v-list>
             </v-menu>
+            <v-icon v-if="isInfrastructure(item)" class="mr-1" size="16" title="YachtPlus infrastructure">mdi-shield-outline</v-icon>
 
             <span class="nametext ml-1">{{ item.name }}</span>
             <v-tooltip location="right"
@@ -373,6 +281,7 @@
 <script>
 import { containerPortLink } from "@/utils/containerLinks";
 import { mapActions, mapState } from "vuex";
+import { canOperate, isInfrastructure } from "@/utils/containerAccess";
 import ContainerLogs from "@/components/ContainerLogs.vue";
 import AsyncFeature from "@/components/AsyncFeature.vue";
 import UnifiedSearch from "@/components/UnifiedSearch.vue";
@@ -567,6 +476,28 @@ export default {
       return ({ healthy: "success", unhealthy: "error", starting: "warning" })[containerHealth(item)];
     },
     portHref(port) { return containerPortLink(port, window.location); },
+    isInfrastructure,
+    rowActions(item) {
+      if (isInfrastructure(item)) return [];
+      const running = item.State.Status === "running";
+      return [
+        running ? { value: "stop", label: "Stop", icon: "mdi-stop" } : { value: "start", label: "Start", icon: "mdi-play" },
+        { value: "restart", label: "Restart", icon: "mdi-restart" },
+        { value: "update", label: "Update", icon: "mdi-update" },
+        { value: "kill", label: "Force stop", icon: "mdi-stop-circle-outline" },
+        { value: "remove", label: "Remove", icon: "mdi-delete-outline" },
+      ].filter(action => canOperate(this.account, action.value) && (running || action.value !== "kill"));
+    },
+    handleRowAction(item, action) {
+      if (action === "remove") {
+        this.selectedApp = item;
+        this.removeDialog = true;
+      } else if (action === "update") {
+        this.Update(item.name);
+      } else {
+        this.AppAction({ Name: item.name, Action: action });
+      }
+    },
     loadTerminal() {
       return import("@/components/ContainerTerminal.vue");
     },
@@ -652,6 +583,8 @@ export default {
       "action",
       "updatable"
     ]),
+    account() { return this.$store.state.auth?.account; },
+    canManage() { return this.account?.is_superuser === true; },
     preferenceOwner() { return this.$store.state.auth?.username || ""; },
     search: {
       get() { return this.view.search; },

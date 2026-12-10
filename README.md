@@ -249,7 +249,13 @@ access requires mandatory, healthy fail2ban; there is no protection-disable
 switch. The policy persists in `/config/access-policy.json`. The historical
 `YACHT_BLOCK_PUBLIC_IP_LOGIN=false` flag no longer opens public access.
 
-If an external HTTP proxy is used, configure its exact IP/CIDR through
+Before enabling public access, open the settings through a trusted HTTPS proxy.
+Public mode then requires HTTPS for all client addresses outside the app
+container's own loopback. Keep `SECURE_COOKIES` at auto or true for public
+deployments. Existing public deployments should configure the HTTPS proxy
+before upgrading.
+
+Configure the proxy's exact IP/CIDR through
 `YACHT_HTTP_TRUSTED_PROXIES` and recreate the app. nginx validates the trusted
 chain and overwrites client headers. Keep backend `YACHT_TRUSTED_PROXIES` at
 `127.0.0.1,::1`; never trust every LAN client as an HTTP proxy. See
@@ -300,7 +306,7 @@ result instead of returning success while the job is still pending.
 | `YACHT_SECURITY_LOG` | `/config/security/auth.log` | Persistent deterministic login-failure log read by fail2ban. |
 | `YACHT_HTTP_TRUSTED_PROXIES` | empty | Validated HTTP proxy IPs/CIDRs used by nginx for client-IP and HTTPS attribution. |
 | `YACHT_TRUSTED_PROXIES` | `127.0.0.1,::1` | Backend peers permitted to supply normalized client headers. |
-| `YACHT_DOCKER_PROXY_NETWORK` | `${COMPOSE_PROJECT_NAME:-yachtplus}_docker_api` in Compose | Network used by rootless update workers; updates never mount the host socket. |
+| `YACHT_DOCKER_PROXY_NETWORK` | `${COMPOSE_PROJECT_NAME:-yachtplus}_docker_api` in Compose | Reserved network for YachtPlus, the proxy and update workers. Workload actions enforce the network name and resolved Docker identity. |
 | `COMPOSE_DIR` | `/compose/` | Compose project directory; trailing slash is optional. |
 | `COMPOSE_AUTO_UPDATE` | `false` | Enable daily automatic Compose pull/recreate jobs. |
 | `BACKUP_DIR` | `/config/backups` | Private persistent volume archives and staging. |

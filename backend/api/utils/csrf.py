@@ -3,17 +3,15 @@ import secrets
 from urllib.parse import urlsplit
 from starlette.responses import JSONResponse
 
+from api.utils.transport import effective_http_scheme
+
 def same_origin(scope):
     headers = dict(scope.get("headers", []))
     origin = headers.get(b"origin")
     if not origin:
         return True
     try:
-        from api.utils.security import _is_trusted_proxy
-        peer = (scope.get("client") or (None,))[0]
-        scheme = scope.get("scheme", "http").replace("ws", "http")
-        if _is_trusted_proxy(peer):
-            scheme = headers.get(b"x-forwarded-proto", scheme.encode()).decode().split(",")[0].strip()
+        scheme = effective_http_scheme(scope)
         expected = urlsplit(scheme + "://" + headers.get(b"host", b"").decode())
         actual = urlsplit(origin.decode())
         def identity(url):

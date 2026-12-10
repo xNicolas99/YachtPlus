@@ -12,10 +12,8 @@ from api.routers import containers
 @pytest.mark.asyncio
 @pytest.mark.parametrize("timestamps", [True, False])
 async def test_follow_logs_streams_lines_with_requested_options(monkeypatch, timestamps):
-    auth_check = AsyncMock()
-    permission_check = AsyncMock()
-    monkeypatch.setattr(containers, "auth_check", auth_check)
-    monkeypatch.setattr(containers, "check_permission", permission_check)
+    admin_check = AsyncMock()
+    monkeypatch.setattr(containers, "require_session_admin", admin_check)
 
     async def log_lines():
         yield "first line"
@@ -38,8 +36,7 @@ async def test_follow_logs_streams_lines_with_requested_options(monkeypatch, tim
 
     assert response.media_type == "text/event-stream"
     assert events == [{"data": "first line"}, {"data": "second line"}, {"event": "end", "data": "Log stream ended"}]
-    auth_check.assert_awaited_once_with(auth)
-    permission_check.assert_awaited_once_with("perm_start", auth, db)
+    admin_check.assert_awaited_once_with(auth, db)
     container.log.assert_called_once_with(
         stdout=True, stderr=True, follow=True, tail=5000, timestamps=timestamps
     )
@@ -48,7 +45,7 @@ async def test_follow_logs_streams_lines_with_requested_options(monkeypatch, tim
 
 @pytest.mark.asyncio
 async def test_non_follow_logs_forwards_tail_since_and_timestamps(monkeypatch):
-    monkeypatch.setattr(containers, "auth_check", AsyncMock())
+    monkeypatch.setattr(containers, "require_session_admin", AsyncMock())
     get_logs = AsyncMock(return_value=["line"])
     monkeypatch.setattr(log_actions, "get_logs", get_logs)
     request = Request({

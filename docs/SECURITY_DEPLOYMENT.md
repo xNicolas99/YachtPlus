@@ -3,7 +3,7 @@
 Both Compose files start YachtPlus, its isolated Docker socket proxy and real
 fail2ban. Default LAN access covers UI, initial setup, authenticated API and
 terminal. Public access requires confirmation by an active local administrator
-in Server Settings → Security, with mandatory, healthy fail2ban.
+in Server Settings → Security over verified HTTPS, with mandatory, healthy fail2ban.
 
 ## Start and verify
 
@@ -20,6 +20,10 @@ Expected UIDs are 1000 and 1001. Compose waits for a healthy jail. The app and
 guard drop all capabilities; their root filesystems are read-only. The guard
 has no network, host socket or firewall privilege. The daemon/socket proxy
 remain powerful infrastructure; this stack does not make Docker rootless.
+The management network is reserved for the app, the proxy and its dedicated
+update workers. The workload and Compose paths validate the configured network
+and protected targets. Review pre-existing network attachments when upgrading a
+hand-configured deployment.
 
 The Docker socket proxy also keeps its root filesystem read-only. Its bounded
 `/run` tmpfs is required for HAProxy's `/run/haproxy.pid`; `/tmp` alone is
@@ -56,8 +60,12 @@ overwrites client headers; forwarded HTTPS is accepted only from trusted peers.
 Keep backend `YACHT_TRUSTED_PROXIES=127.0.0.1,::1`. Do not trust every LAN client,
 private subnet or `0.0.0.0/0`. An upstream proxy must preserve the real client
 address; otherwise per-client access/bans cannot identify Internet sources.
-Use HTTPS for public access. VPS administrators can initially connect over a
-private VPN or SSH tunnel, then opt in locally. The historical
+Open the security settings from a local address through the HTTPS proxy to
+enable public access. Keep `SECURE_COOKIES` at auto or true. In public mode,
+HTTP clients are blocked even when a proxy appears to be on a private subnet.
+The app's own loopback remains available for health checks and recovery.
+Set up the trusted HTTPS path before upgrading an existing public installation.
+The historical
 `YACHT_BLOCK_PUBLIC_IP_LOGIN=false` flag no longer opens access.
 
 ## Active protection and recovery
@@ -66,9 +74,10 @@ Five failed logins in 900 seconds create a 3600-second ban. The guard reads the
 deterministic `/config/security/auth.log` without usernames/credentials, and
 writes persisted bans and heartbeat into `/run/yachtplus-security`; the app
 mounts that state read-only. Bans apply to all new HTTP requests and terminal
-frames, including existing terminal sessions. Established HTTP streams are
-not retroactively cancelled. This is an application fail2ban action; it does
-not install host iptables rules or protect unrelated services/TCP traffic.
+frames, including existing terminal sessions. Open log and metrics streams
+recheck the network policy and the originating session every five seconds,
+even while idle. The sidecar enforces policy through YachtPlus. Protection for
+other host services belongs in the host firewall.
 
 The state root and `bans` directory must be traversable by the app UID 1000:
 the guard owns them as UID 1001, directories use `0755`, and published JSON

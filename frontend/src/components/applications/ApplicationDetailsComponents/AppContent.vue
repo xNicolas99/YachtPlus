@@ -1,50 +1,24 @@
 <template>
-  <v-card class="foreground" elevation="0">
+  <section class="container-overview">
     <v-row>
-      <v-col sm="12" md="6">
-        <v-card
-          :class="{
-            'mx-4 foreground': $vuetify.display.smAndDown,
-            'ml-4 flex-grow-1 flex-shrink-0 foreground':
-              $vuetify.display.mdAndUp
-          }"
-        >
-          <v-card-title class="primary">
-            {{ app.Config.Image.split(":")[0] }}
-          </v-card-title>
-          <v-table class="foreground">
-            <template v-slot:default>
-              <tbody>
-                <tr>
-                  <td class="text-left">Name</td>
-                  <td>{{ app.name }}</td>
-                </tr>
-                <tr>
-                  <td>Image</td>
-                  <td>{{ app.Config.Image.split(":")[0] }}</td>
-                </tr>
-                <tr>
-                  <td>ID</td>
-                  <td>{{ app.short_id }}</td>
-                </tr>
-                <tr>
-                  <td>Status</td>
-                  <td>{{ app.State.Status }}</td>
-                </tr>
-              </tbody>
-            </template>
-          </v-table>
-        </v-card>
+      <v-col cols="12" md="5">
+        <article class="yp-card">
+          <h2 class="container-overview__title">Runtime</h2>
+          <dl class="container-overview__facts">
+            <div><dt>Started</dt><dd>{{ formatTimestamp(app.State?.StartedAt) }}</dd></div>
+            <div v-if="app.State?.Status !== 'running'">
+              <dt>Last stopped</dt><dd>{{ formatTimestamp(app.State?.FinishedAt) }}</dd>
+            </div>
+            <div v-if="app.State?.Status !== 'running' && app.State?.ExitCode != null">
+              <dt>Exit code</dt><dd class="yp-mono">{{ app.State.ExitCode }}</dd>
+            </div>
+            <div v-if="app.State?.OOMKilled"><dt>Last stop</dt><dd>Out of memory</dd></div>
+          </dl>
+        </article>
       </v-col>
-      <v-col>
-        <v-card
-          :class="{
-            'mx-4 foreground': $vuetify.display.smAndDown,
-            'mr-4 flex-grow-0 flex-shrink-1 foreground':
-              $vuetify.display.mdAndUp
-          }"
-        >
-          <v-card-title class="primary"> Networking </v-card-title>
+      <v-col cols="12" md="7">
+        <v-card class="yp-card" flat>
+          <h2 class="container-overview__title">Networking</h2>
           <v-tabs
             background-color="tabs"
             :show-arrows="$vuetify.display.smAndDown"
@@ -56,12 +30,7 @@
           </v-tabs>
           <v-window class="foreground" v-model="network_tab">
             <v-window-item>
-              <v-card-text
-                v-if="app.State.Status != 'running'"
-                class="foreground text-center px-5 py-5"
-              >
-                Start the app to view ports
-              </v-card-text>
+              <v-card-text v-if="!ports.length" class="yp-muted">No ports are published.</v-card-text>
               <v-table v-else class="foreground px-0 text-center">
                 <template v-slot:default>
                   <thead>
@@ -77,34 +46,22 @@
                   </thead>
                   <tbody>
                     <tr
-                      v-for="(port, index) in convPorts(app.ports)"
+                      v-for="(port, index) in ports"
                       :key="index"
                     >
                       <td v-if="network_labels.includes('Label')">
                         {{
-                          app.Config.Labels[`local.yacht.port.${port.hport}`]
+                          (app.Config.Labels || {})[`local.yacht.port.${port.hport}`]
                         }}
                       </td>
                       <td>{{ port.cport }}</td>
                       <td>{{ port.hip }}</td>
                       <td>
-                        <v-chip
-                          v-if="port.hip == '0.0.0.0'"
-                          color="primary"
-                          label
-                          :href="portHref(port)"
-                          target="_blank"
-                          ><v-icon size="small" class="mr-1">mdi-link-variant</v-icon
-                          >{{ port.hport }}</v-chip
-                        ><v-chip
-                          v-else
-                          color="primary"
-                          label
-                          :href="portHref(port)"
-                          target="_blank"
-                          ><v-icon size="small" class="mr-1">mdi-link-variant</v-icon
-                          >{{ port.hport }}</v-chip
-                        >
+                        <v-chip v-if="portHref(port)" color="primary" label :href="portHref(port)"
+                          target="_blank" rel="noopener noreferrer">
+                          <v-icon size="small" class="mr-1">mdi-link-variant</v-icon>{{ port.hport }}
+                        </v-chip>
+                        <span v-else>{{ port.hport }}</span>
                       </td>
                     </tr>
                   </tbody>
@@ -136,15 +93,10 @@
                       v-for="(network, index) in app.NetworkSettings.Networks"
                       :key="index"
                     >
-                      <td
-                        @click="
-                          $router.push({
-                            name: 'Network Details',
-                            params: { networkid: network.NetworkID }
-                          })
-                        "
-                      >
-                        <a>{{ index }}</a>
+                      <td>
+                        <router-link :to="{ name: 'Network Details', params: { networkid: network.NetworkID || index } }">
+                          {{ index }}
+                        </router-link>
                       </td>
                       <td v-if="app.State.Status == 'running'">
                         {{ network.IPAddress }}
@@ -160,7 +112,7 @@
           </v-window>
         </v-card>
       </v-col>
-      <v-col sm="12" md="6">
+      <v-col v-if="app.Config.Env?.length" cols="12" md="6">
         <v-card
           v-if="app.Config.Env"
           :class="{
@@ -194,7 +146,7 @@
           </v-table>
         </v-card>
       </v-col>
-      <v-col sm="12" md="6">
+      <v-col v-if="app.Mounts?.length" cols="12" md="6">
         <v-card
           :class="{
             'mx-4 foreground': $vuetify.display.smAndDown,
@@ -233,7 +185,7 @@
           </v-window>
         </v-card>
       </v-col>
-      <v-col cols="12">
+      <v-col v-if="Object.keys(app.Config.Labels || {}).length" cols="12">
         <v-card
           :class="{
             'mx-4 foreground': $vuetify.display.smAndDown,
@@ -254,7 +206,7 @@
               </thead>
               <tbody>
                 <tr
-                  v-for="(label, index) in Object.entries(app.Config.Labels)"
+                  v-for="(label, index) in Object.entries(app.Config.Labels || {})"
                   :key="index"
                 >
                   <td>{{ label[0] }}</td>
@@ -269,7 +221,7 @@
         md="6"
         xs="12"
         v-if="
-          app.Args.length ||
+          app.Args?.length ||
             (app.HostConfig.Devices && app.HostConfig.Devices.length) ||
             app.HostConfig.CapAdd
         "
@@ -358,7 +310,7 @@
         </v-card>
       </v-col>
     </v-row>
-  </v-card>
+  </section>
 </template>
 
 <script>
@@ -374,25 +326,18 @@ export default {
   },
   props: ["app"],
   computed: {
+    ports() { return this.convPorts(this.app.ports); },
     network_labels() {
-      for (var port in this.convPorts(this.app.ports)) {
-        if (
-          this.app.Config.Labels[
-            `local.yacht.port.${this.convPorts(this.app.ports)[port].hport}`
-          ]
-        ) {
-          var label_found = true;
-          break;
-        }
-      }
-      if (label_found == true) {
-        return ["Label", "Container Port", "Host IP", "Host Port"];
-      } else {
-        return ["Container Port", "Host IP", "Host Port"];
-      }
+      const labels = this.app.Config.Labels || {};
+      const columns = ["Container Port", "Host IP", "Host Port"];
+      return this.ports.some(port => labels[`local.yacht.port.${port.hport}`]) ? ["Label", ...columns] : columns;
     }
   },
   methods: {
+    formatTimestamp(value) {
+      const date = new Date(value);
+      return value && date.getFullYear() >= 1970 ? date.toLocaleString() : "—";
+    },
     portHref(port) { return containerPortLink(port, window.location); },
     convPorts(data) {
       let o = [];
@@ -407,11 +352,6 @@ export default {
       }
       return o;
     },
-    refresh() {
-      const appName = this.$route.params.appName;
-      this.readApp(appName);
-      this.readAppProcesses(appName);
-    },
     splitEnv(data) {
       const env = [];
       for (let index = 0; index < data.length; index++) {
@@ -425,6 +365,14 @@ export default {
 </script>
 
 <style scoped>
+.container-overview { margin-top: 16px; }
+.container-overview__title { padding: 18px 18px 10px; font-size: 15px; font-weight: 650; }
+.container-overview__facts { margin: 0; padding: 0 18px 8px; }
+.container-overview__facts > div { display: flex; justify-content: space-between; gap: 12px; padding: 12px 0; }
+.container-overview__facts > div + div { border-top: 1px solid var(--yp-border-soft); }
+.container-overview__facts dt { color: var(--yp-muted); }
+.container-overview__facts dd { margin: 0; text-align: right; overflow-wrap: anywhere; }
+
 .AppLabel {
   white-space: nowrap;
   text-overflow: ellipsis;

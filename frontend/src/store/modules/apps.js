@@ -108,19 +108,21 @@ const actions = {
       commit("setAction", "");
     }
   },
-  readApp({ commit }, Name) {
-    const url = `/apps/${Name}`;
+  readApp({ commit }, value) {
+    const { name, includeSensitive = false } = typeof value === "string" ? { name: value } : value;
+    const url = `/apps/${encodeURIComponent(name.replace(/^\//, ""))}`;
+    const config = includeSensitive ? { params: { include_sensitive: true } } : undefined;
     commit("setLoading", true);
     return new Promise((resolve, reject) => {
       axios
-        .get(url)
+        .get(url, config)
         .then(response => {
           const app = response.data;
-          commit("setApp", app);
+          if (!includeSensitive) commit("setApp", app);
           resolve(app);
         })
         .catch(err => {
-          console.error("Failed to read app " + Name);
+          console.error("Failed to read app " + name);
           commit("snackbar/setErr", err, { root: true });
           reject(err);
         })
@@ -130,7 +132,7 @@ const actions = {
     });
   },
   async readAppProcesses({ commit }, Name) {
-    const url = `/apps/${Name}/processes`;
+    const url = `/apps/${encodeURIComponent(Name.replace(/^\//, ""))}/processes`;
     try {
       let response = await axios.get(url);
       if (response) {

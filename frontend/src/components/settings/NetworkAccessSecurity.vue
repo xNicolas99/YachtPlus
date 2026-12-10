@@ -10,7 +10,7 @@
       <p v-if="!policy" data-testid="policy-unknown">Network access and protection status are unavailable until settings load.</p>
       <template v-else>
         <v-alert :type="policy.allow_public ? 'warning' : 'info'" data-testid="active-policy" class="mb-3">
-          Last confirmed policy: {{ policy.allow_public ? 'Public access enabled — all IP addresses allowed.' : 'Local networks only — public access blocked.' }}
+          Last confirmed policy: {{ policy.allow_public ? 'Public access enabled — HTTPS required.' : 'Local networks only — public access blocked.' }}
         </v-alert>
         <p class="mb-3">Local networks: {{ policy.local_networks.join(', ') }}</p>
         <v-alert :type="policy.fail2ban.active ? 'success' : 'error'" role="status" data-testid="fail2ban-status" class="mb-3">
@@ -25,11 +25,11 @@
         <v-checkbox
           :model-value="draftAllowPublic"
           :disabled="!canEdit || (!policy.allow_public && !policy.fail2ban.active)"
-          label="Allow public access from all IP addresses"
+          label="Allow public access over HTTPS"
           data-testid="public-access"
           @update:model-value="changeDraft"
         />
-        <p class="mb-3">Public access keeps authentication, two-factor authentication and fail2ban protection in place. Configure external reverse proxies as trusted proxies on the server so client IP addresses are checked correctly.</p>
+        <p class="mb-3">Open YachtPlus through a trusted HTTPS reverse proxy before enabling public access. Fail2ban remains required.</p>
         <p v-if="hasChanges" data-testid="unsaved-policy" class="mb-3">Unsaved change. The last confirmed policy remains in effect until Save succeeds.</p>
       </template>
       <v-alert v-if="saveError" type="error" role="alert" class="mt-3">{{ saveError }}</v-alert>
@@ -43,7 +43,7 @@
       <v-card>
         <v-card-title>Enable Public Access</v-card-title>
         <v-card-text>
-          <p>This allows connections from every IP address. Authentication, two-factor authentication and fail2ban protection remain in place. Configure any external reverse proxy as trusted before exposing YachtPlus.</p>
+          <p>HTTPS and fail2ban will be required for network access. Use the HTTPS address to return to this page.</p>
           <v-checkbox v-model="publicConfirmed" :disabled="saving" label="I understand and want to allow public access" data-testid="confirm-public" />
         </v-card-text>
         <v-card-actions>

@@ -378,7 +378,8 @@ async def test_self_restart_handoff_never_claims_verified_completion(setup, monk
     from api.actions import apps
     restart = AsyncMock()
 
-    async def action(name, verb, background_tasks):
+    async def action(name, verb, background_tasks, *, allow_self_restart):
+        assert allow_self_restart
         background_tasks.add_task(restart)
 
     monkeypatch.setattr(apps, "app_action", action)

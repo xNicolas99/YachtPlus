@@ -38,7 +38,7 @@
           <div class="d-flex flex-wrap ga-1">
             <v-btn size="small" variant="text" :disabled="item.status !== 'completed'" @click="openRestore(item)">Restore</v-btn>
             <v-btn v-if="item.operation_id" size="small" variant="text" :to="`/tasks?operation=${encodeURIComponent(item.operation_id)}`">Task</v-btn>
-            <v-btn size="small" variant="text" color="error" :disabled="['queued', 'running'].includes(item.status)" @click="deleting = item">Delete</v-btn>
+            <v-btn size="small" variant="text" color="error" :disabled="['queued', 'running'].includes(item.status)" @click="deleting = item">{{ item.status === 'deleting' ? 'Retry deletion' : 'Delete' }}</v-btn>
           </div>
         </template>
         <template #expanded-row="{ item }"><tr><td :colspan="archiveHeaders.length">{{ item.error }}</td></tr></template>
@@ -251,7 +251,7 @@ export default {
       finally { this.deleteBusy = false; }
     },
     errorText(error, fallback) { const detail = error?.response?.data?.detail; return typeof detail === 'string' ? detail : fallback; },
-    statusColor(status) { return { completed: 'success', failed: 'error', running: 'info', queued: 'warning' }[status] || 'default'; },
+    statusColor(status) { return { completed: 'success', failed: 'error', running: 'info', queued: 'warning', deleting: 'warning' }[status] || 'default'; },
     formatDate(value) { return value ? new Date(value).toLocaleString() : '—'; },
     formatSize(value) { if (value == null) return '—'; return value >= 1048576 ? `${(value / 1048576).toFixed(1)} MiB` : `${(value / 1024).toFixed(1)} KiB`; },
     pad(value) { return String(value).padStart(2, '0'); },

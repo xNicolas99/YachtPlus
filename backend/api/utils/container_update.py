@@ -17,18 +17,14 @@ logger = logging.getLogger(__name__)
 UPDATE_IMAGE_LABEL = "local.yachtplus.update.image"
 
 
-def validate_update_target(attrs, endpoint):
-    """Do not replace the worker's control channel or mandatory protection."""
-    role = (attrs.get("Config", {}).get("Labels") or {}).get("local.yachtplus.infrastructure")
-    if role in ("docker-proxy", "fail2ban"):
+def validate_update_target(attrs, endpoint, *, self_id=None, allow_self=False):
+    from api.utils.docker_infrastructure import infrastructure_role, is_self
+
+    role = infrastructure_role(attrs, endpoint, self_id)
+    if allow_self and is_self(attrs, self_id) and role == "application":
+        return
+    if allow_self or role:
         raise ValueError("Update security infrastructure through its Compose deployment.")
-    hostname = urlsplit(endpoint or "").hostname
-    names = {attrs.get("Name", "").lstrip("/").lower()}
-    for network in attrs.get("NetworkSettings", {}).get("Networks", {}).values():
-        names.update(value.lower() for value in (network.get("Aliases") or []) + (network.get("DNSNames") or []) if isinstance(value, str))
-        names.update(value.lower() for value in (network.get("IPAddress"), network.get("GlobalIPv6Address")) if isinstance(value, str) and value)
-    if hostname and hostname.lower() in names:
-        raise ValueError("The configured Docker proxy cannot update itself through its own API.")
 
 
 def update_image_reference(config):
@@ -122,11 +118,15 @@ def _wait_started(container, timeout=180):
         time.sleep(2)
 
 
-def update_container(client, name):
+def update_container(client, name, *, self_id=None):
     old = client.containers.get(name)
     old.reload()
     attrs = copy.deepcopy(old.attrs)
-    validate_update_target(attrs, os.environ.get("DOCKER_HOST"))
+    validate_update_target(attrs, os.environ.get("DOCKER_HOST"), self_id=self_id, allow_self=bool(self_id))
+    if not self_id:
+        from api.utils.docker_infrastructure import assert_workload_networks
+        assert_workload_networks(client, attrs)
+    name = attrs["Name"].lstrip("/")
     config = replacement_config(attrs)  # validate before pulling/stopping anything
     reference = update_image_reference(config)
     image = client.images.pull(reference)
@@ -218,7 +218,7 @@ def main():
     endpoint = proxy_endpoint(os.environ.get("DOCKER_HOST"))
     name = os.environ["YACHT_UPDATE_TARGET"]
     with docker.DockerClient(base_url=endpoint, timeout=60) as client:
-        update_container(client, name)
+        update_container(client, name, self_id=os.environ.get("YACHT_UPDATE_SELF_ID") or None)
 
 
 if __name__ == "__main__":
