@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.1.3] - 2026-12-10 09:53 CET — Run R-031: Backup-Upgrade nachgeprüft
+
+- **Commit** — Dieser Commit, Basis `8ab8eae`.
+- **Geändert** — Ein SQLite-Regressionstest prüft, dass beim wiederholten Upgrade eines 3.1.1-Schemas der Backup-Plan, sein letztes Zeitfenster und die Kontobindung erhalten bleiben.
+- **Ergebnis** — 1.091 Backend- und 347 Frontend-Tests, Produktionsbuild mit Bundle-Gates und SQLite-Neuinstallation bestanden. PostgreSQL 16.16 bestand Neuinstallation, Upgrade von 3.1.1 mit vorhandenem Backup-Plan und Downgrade der Backup-Migration mit erneutem Upgrade.
+- **MySQL 8.4.13** — Die Backup-Migration bestand mit der Backup-Tabelle aus 3.1.1. Ein vollständiger Neuaufbau scheitert in 3.1.1 und 3.1.2 an unbeschränkten `VARCHAR`-Spalten, zuerst bei `login_attempts.ip_address`.
+- **Browser** — Chromium bei 320 Pixeln. Ein Operator mit reinem Startrecht konnte einen echten Container starten und per Tastatur zu den Live-Metriken wechseln. Geschützte Container-Links führten ohne sensible Abfrage auf die Übersicht. Geprüft mit dem lokalen 3.1.2-Image und Docker-Proxy.
+- **Aufgeräumt** — Temporäre Stacks und Datenbankdaten entfernt. Die Prüfprotokolle bleiben zur Abnahme erhalten.
+
 ## [3.1.2] - 2026-12-10 09:39 CET — Run R-030: Audit-Fixes und Container-Arbeitsbereich
 
 - **Commit** — Dieser Commit, Basis `d8ccef1`.

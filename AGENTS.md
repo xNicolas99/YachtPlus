@@ -1,6 +1,12 @@
 # AGENTS.md — orientation for coding agents
 
-Current local candidate: **3.1.2, run R-030 (2026-12-10)**, based on `d8ccef1`.
+Current local candidate: **3.1.3, run R-031 (2026-12-10)**, based on `8ab8eae`.
+The follow-up adds regression coverage for upgrading existing backup policies.
+PostgreSQL passed the full migration checks. MySQL passed the backup revision
+on a legacy backup table. The full MySQL fresh-schema path fails on unbounded
+VARCHAR columns, starting at `login_attempts.ip_address`.
+
+Previous candidate: **3.1.2, run R-030 (2026-12-10)**, based on `d8ccef1`.
 The P0/P1 audit remediation reserves the Docker control plane, guards protected
 containers and diagnostic access, revalidates SSE sessions, preserves backup
 owners, makes restore/delete admission mutually exclusive and requires trusted
@@ -1338,6 +1344,7 @@ Kurzgedächtnis des Projekts, welcher Run was geändert hat; neueste zuerst; wir
 
 | Run | Datum | Commit | Kernänderung | Tests (Backend/Frontend) |
 |---|---|---|---|---|
+| R-031 | 2026-12-10 | dieser Commit, 3.1.3 | Backup-Upgrade nachgeprüft und SQLite-Regression ergänzt | lokal 1091/347, Build, SQLite, PostgreSQL, MySQL-Backup-Revision und Operator-Browser bestanden, MySQL-Neuinstallation mit Legacy-DDL-Fehler |
 | R-030 | 2026-12-10 | dieser Commit, 3.1.2 | Audit YP-01 bis YP-07 und rollenbezogene Container-Ansicht | lokal 1090/347, 67 Skripttests mit 91 Subtests, Build, Image, Docker/Fail2ban, TLS/WSS, Restore, Backup-Slot, Chromium Desktop/Mobil und SQLite bestanden |
 | R-029 | 2026-10-27 | diese Commits; Releasewartung 3.1.1 | Automatische unveränderliche Versionstags/GitHub Releases nach validierter GHCR-Publikation; gleiche Version aktualisiert nur SHA/latest; Unterbrechungs-/Retry-/Draft-Gates | lokal 1068/344 sowie 67 Skripttests; Build/Bundle und frische/wiederholte SQLite-Migration grün; Remote-Nachweise am jeweiligen HEAD in PR #262 |
 | R-028 | 2026-10-27 | dieser Commit; lokale Minor-Lieferung 3.1.0 | Einheitliches UI/A11y, gespeicherte Ansichten, Dashboardzustand, dauerhafte Aufgaben, Compose-Preview, Volume-Backups/Restore, Updatepläne und Audit-Suche; reale Limiter-/Guard-Buildfehler korrigiert | lokal 1068/344 sowie 45 Skripttests; Build/Bundle, frische/bestehende SQLite-Upgrades, Image/Health, Schutzstack, echte Archiv-Wiederherstellung und Desktop/Mobil-Browserflüsse bestanden; Remote-/weitere DB-/Multiarch-Nachweise offen |
