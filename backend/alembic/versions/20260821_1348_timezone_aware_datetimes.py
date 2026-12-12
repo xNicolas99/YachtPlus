@@ -32,6 +32,10 @@ TABLE_COLUMNS = [
 
 
 def upgrade() -> None:
+    # MySQL DATETIME has no timezone variant. Rewriting the column with
+    # existing_nullable=True would drop NOT NULL on creation timestamps.
+    if op.get_bind().dialect.name == "mysql":
+        return
     for table, column in TABLE_COLUMNS:
         with op.batch_alter_table(table, schema=None) as batch_op:
             batch_op.alter_column(
@@ -43,6 +47,10 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    # MySQL DATETIME has no timezone variant. Rewriting the column with
+    # existing_nullable=True would drop NOT NULL on creation timestamps.
+    if op.get_bind().dialect.name == "mysql":
+        return
     for table, column in TABLE_COLUMNS:
         with op.batch_alter_table(table, schema=None) as batch_op:
             batch_op.alter_column(

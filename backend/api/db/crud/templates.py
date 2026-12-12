@@ -324,6 +324,8 @@ def _items_from_payload(payload) -> list[models.TemplateItem]:
 
 
 async def add_template(db: AsyncSession, template: models.Template):
+    if len(template.url or "") > 768 and db.get_bind().dialect.name == "mysql":
+        raise HTTPException(422, "MySQL template URLs are limited to 768 characters.")
     _template = models.Template(title=template.title, url=template.url)
 
     try:

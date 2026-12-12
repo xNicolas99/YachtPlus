@@ -355,8 +355,8 @@ export default {
     splitEnv(data) {
       const env = [];
       for (let index = 0; index < data.length; index++) {
-        let _split_data = data[index].split("=");
-        env.push(_split_data);
+        const [name, ...parts] = data[index].split("=");
+        env.push([name, parts.join("=")]);
       }
       return env;
     }

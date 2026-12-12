@@ -153,6 +153,9 @@
                 leave-active-class="animated fadeOutLeft fast-anim"
                 >
                 <v-row v-for="(item, index) in form.ports" :key="index">
+                  <v-col v-if="item.host_ip">
+                    <v-text-field label="Host IP" :model-value="item.host_ip" readonly />
+                  </v-col>
                   <v-col>
                     <Field
                       v-model="item.label"
@@ -274,6 +277,10 @@
         <v-stepper-window-item :value="3" eager>
           <Form ref="obs3" v-slot="{ meta }" as="div">
             <form>
+              <p v-for="volume in preservedVolumes" :key="volume.Destination" class="mb-2">
+                Keeping volume {{ volume.Name }} at {{ volume.Destination }}
+                ({{ volume.RW === false ? "read-only" : "read/write" }})
+              </p>
               <transition-group
                 name="slide"
                 enter-active-class="animated fadeInLeft fast-anim"
@@ -313,6 +320,9 @@
                         required
                       ></v-text-field>
                     </Field>
+                  </v-col>
+                  <v-col cols="auto">
+                    <v-checkbox v-model="item.read_only" label="Read-only" hide-details />
                   </v-col>
                   <v-col class="d-flex justify-end" cols="1">
                     <v-btn
@@ -875,7 +885,7 @@ export default {
       advancedPanels: [],
       notes: "",
       networks: [],
-      volumes: [],
+      preservedVolumes: [],
       editDialog: false,
       form: {
         name: "",
@@ -1003,39 +1013,21 @@ export default {
       this.form.cap_add.splice(index, 1);
     },
     transform_ports(ports, app) {
-      let portlist = [];
-      for (let port in ports) {
-        let _port = port.split("/") || "";
-        var cport = _port[0] || "";
-        if (ports[port]) {
-          var hport = ports[port][0].HostPort || "";
-        } else {
-          continue;
-        }
-        var proto = _port[1] || "";
-        var label = app.Config.Labels[`local.yacht.port.${hport}`] || "";
-        let port_entry = {
-          cport: cport,
-          hport: hport,
-          proto: proto,
-          label: label
-        };
-        portlist.push(port_entry);
-      }
-      return portlist;
+      return Object.entries(ports || {}).flatMap(([port, bindings]) => {
+        const [cport, proto = "tcp"] = port.split("/");
+        return (bindings || []).map(binding => ({
+          cport, proto,
+          hport: binding.HostPort || "",
+          host_ip: binding.HostIp || null,
+          label: app.Config.Labels?.[`local.yacht.port.${binding.HostPort}`] || ""
+        }));
+      });
     },
     transform_volumes(volumes) {
-      let volumelist = [];
-      for (let volume in volumes) {
-        let container = volumes[volume].Destination || "";
-        let bind = volumes[volume].Source || "";
-        let volume_entry = {
-          bind: bind,
-          container: container
-        };
-        volumelist.push(volume_entry);
-      }
-      return volumelist;
+      // The server recovers Docker volumes by name from the original container.
+      return (volumes || []).filter(mount => mount.Type === "bind").map(mount => ({
+        bind: mount.Source, container: mount.Destination, read_only: mount.RW === false
+      }));
     },
     transform_env(envs) {
       let envlist = [];
@@ -1073,14 +1065,11 @@ export default {
       return undefined;
     },
     transform_mem_limit(bytes) {
-      if (bytes != 0) {
-        var i = Math.floor(Math.log(bytes) / Math.log(1024)),
-          sizes = ["b", "k", "m", "g"];
-
-        return (bytes / Math.pow(1024, i)).toFixed(2) * 1 + sizes[i];
-      } else {
-        return undefined;
+      if (!bytes) return undefined;
+      for (const [unit, scale] of [["g", 1024 ** 3], ["m", 1024 ** 2], ["k", 1024]]) {
+        if (bytes % scale === 0) return `${bytes / scale}${unit}`;
       }
+      return `${bytes}b`;
     },
     nextStep(n) {
       if (n === this.deploySteps) {
@@ -1180,6 +1169,7 @@ export default {
       } else if (this.$route.params.appName) {
         const appName = this.$route.params.appName;
         const app = await this.readApp({ name: appName, includeSensitive: true });
+        this.preservedVolumes = (app.Mounts || []).filter(mount => mount.Type === "volume");
         this.form = {
           name: app.name || "",
           image: app.Config.Labels?.['local.yachtplus.update.image'] || app.Config.Image || "",
@@ -1187,7 +1177,7 @@ export default {
           command: [...(app.Config.Cmd || [])],
           network: Object.keys(app.NetworkSettings.Networks)[0] || "",
           network_mode: this.network_modes.includes(app.HostConfig.NetworkMode) ? app.HostConfig.NetworkMode : "",
-          ports: this.transform_ports(app.ports, app) || [],
+          ports: this.transform_ports(app.HostConfig.PortBindings ?? app.ports, app) || [],
           volumes: this.transform_volumes(app.Mounts) || [],
           env: this.transform_env(app.Config.Env) || [],
           devices: (app.HostConfig.Devices || []).map(device => ({

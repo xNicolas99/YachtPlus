@@ -204,7 +204,7 @@ def _helper_image(client):
             return checked(client.containers.get(current).attrs["Image"])
         except docker.errors.NotFound:
             pass
-    apps = client.containers.list(all=True, filters={"label": "local.yachtplus.infrastructure=app"})
+    apps = client.containers.list(all=True, filters={"label": "local.yachtplus.infrastructure=application"})
     if len(apps) == 1:
         return checked(apps[0].attrs["Image"])
     raise ValueError("Configure BACKUP_HELPER_IMAGE with an existing local image for backups")
@@ -403,10 +403,23 @@ async def lock_restore_source(db, backup_id, checksum):
         raise HTTPException(409, "The backup is no longer available for restore.")
 
 
-async def remove_backup(db, backup_id):
+async def remove_backup(db, backup_id, *, retention_plan=None):
     """Commit a deletion marker before unlinking, then finalize idempotently."""
+    eligible = VolumeBackup.status.not_in(("queued", "running"))
+    if retention_plan is not None:
+        schedule_id, revision = retention_plan
+        # The conditional write holds the policy lock through the deletion
+        # marker commit, including on SQLite where FOR UPDATE has no effect.
+        policy = await db.execute(update(BackupSchedule).where(
+            BackupSchedule.id == schedule_id, BackupSchedule.enabled.is_(True),
+            BackupSchedule.revision == revision,
+        ).values(revision=revision))
+        if policy.rowcount != 1:
+            await db.rollback()
+            raise BackupSlotChanged()
+        eligible = VolumeBackup.status == "completed"
     claimed = await db.execute(update(VolumeBackup).where(
-        VolumeBackup.id == backup_id, VolumeBackup.status.not_in(("queued", "running")),
+        VolumeBackup.id == backup_id, eligible,
     ).values(status="deleting", error=None))
     if claimed.rowcount != 1:
         exists = await db.get(VolumeBackup, backup_id)
@@ -450,12 +463,15 @@ async def _apply_retention(volume, schedule_id, actor, revision=None):
             return
         if revision is not None and schedule.revision != revision:
             return
+        retention_plan = (schedule_id, schedule.revision)
         older = (await db.execute(select(VolumeBackup.id).where(
             VolumeBackup.volume == volume, VolumeBackup.status == "completed",
         ).order_by(VolumeBackup.created_at.desc(), VolumeBackup.id).offset(schedule.retain_count))).scalars().all()
         for backup_id in older:
             try:
-                await remove_backup(db, backup_id)
+                await remove_backup(db, backup_id, retention_plan=retention_plan)
+            except BackupSlotChanged:
+                return
             except HTTPException as error:
                 if error.status_code not in (404, 409):
                     raise

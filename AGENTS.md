@@ -1,6 +1,14 @@
 # AGENTS.md — orientation for coding agents
 
-Current local candidate: **3.1.3, run R-031 (2026-12-10)**, based on `8ab8eae`.
+Current local candidate: **3.1.4, run R-032 (2026-12-12)**, based on `cd52e96`.
+Fresh and upgraded SQLite, PostgreSQL and MySQL schemas passed locally. The
+MySQL template URL index allows up to 768 characters. The migration job now
+checks all three engines. Compose actions resolve one standard override, then
+validate and execute the merged model. Save, delete and actions share the
+project lock. Retention checks the enabled policy revision in the transaction
+that marks each archive for deletion. See CHANGELOG.md for Docker test scope.
+
+Previous local candidate: **3.1.3, run R-031 (2026-12-10)**, based on `8ab8eae`.
 The follow-up adds regression coverage for upgrading existing backup policies.
 PostgreSQL passed the full migration checks. MySQL passed the backup revision
 on a legacy backup table. The full MySQL fresh-schema path fails on unbounded
@@ -356,6 +364,8 @@ Superusers bypass `check_permission`.
 
 | Endpoint family | Gate |
 |---|---|
+| `/api/apps/by-name/{name}/details` | `perm_start` for the public view. Sensitive inspection requires an active administrator session. Use this path for all names, including `stats`, because `/api/apps/stats` is the aggregate stream. |
+| `/api/apps/{name}/update` | `perm_start` and `perm_restart` through the same permission check as queued updates |
 | `/api/apps/actions/{name}/{action}` | `auth_check` + `check_permission("perm_{start,stop,restart,delete}")` based on the action |
 | `/api/apps/{name}/logs`, `/processes` and `/api/containers/{id}/logs` | Active administrator session. Logs can contain secrets and processes expose command arguments. |
 | `/api/apps/{name}/support` and `/api/apps/{name}?include_sensitive=true` | Active administrator session. Diagnose or edit with explicit opt-in to raw inspect. |
@@ -1344,7 +1354,8 @@ Kurzgedächtnis des Projekts, welcher Run was geändert hat; neueste zuerst; wir
 
 | Run | Datum | Commit | Kernänderung | Tests (Backend/Frontend) |
 |---|---|---|---|---|
-| R-031 | 2026-12-10 | dieser Commit, 3.1.3 | Backup-Upgrade nachgeprüft und SQLite-Regression ergänzt | lokal 1091/347, Build, SQLite, PostgreSQL, MySQL-Backup-Revision und Operator-Browser bestanden, MySQL-Neuinstallation mit Legacy-DDL-Fehler |
+| R-032 | 2026-12-12 | dieser Commit, 3.1.4 | 17 Befunde zu Containern, Backups, Compose, Datenbanken und UI behoben | 1121/353/67, Build, drei Datenbanken, Docker-Edit, Compose und Schutztest bestanden. Laufzeit-Image wiederverwendet |
+| R-031 | 2026-12-10 | cd52e96, 3.1.3 | Backup-Upgrade nachgeprüft und SQLite-Regression ergänzt | lokal 1091/347, Build, SQLite, PostgreSQL, MySQL-Backup-Revision und Operator-Browser bestanden, MySQL-Neuinstallation mit Legacy-DDL-Fehler |
 | R-030 | 2026-12-10 | dieser Commit, 3.1.2 | Audit YP-01 bis YP-07 und rollenbezogene Container-Ansicht | lokal 1090/347, 67 Skripttests mit 91 Subtests, Build, Image, Docker/Fail2ban, TLS/WSS, Restore, Backup-Slot, Chromium Desktop/Mobil und SQLite bestanden |
 | R-029 | 2026-10-27 | diese Commits; Releasewartung 3.1.1 | Automatische unveränderliche Versionstags/GitHub Releases nach validierter GHCR-Publikation; gleiche Version aktualisiert nur SHA/latest; Unterbrechungs-/Retry-/Draft-Gates | lokal 1068/344 sowie 67 Skripttests; Build/Bundle und frische/wiederholte SQLite-Migration grün; Remote-Nachweise am jeweiligen HEAD in PR #262 |
 | R-028 | 2026-10-27 | dieser Commit; lokale Minor-Lieferung 3.1.0 | Einheitliches UI/A11y, gespeicherte Ansichten, Dashboardzustand, dauerhafte Aufgaben, Compose-Preview, Volume-Backups/Restore, Updatepläne und Audit-Suche; reale Limiter-/Guard-Buildfehler korrigiert | lokal 1068/344 sowie 45 Skripttests; Build/Bundle, frische/bestehende SQLite-Upgrades, Image/Health, Schutzstack, echte Archiv-Wiederherstellung und Desktop/Mobil-Browserflüsse bestanden; Remote-/weitere DB-/Multiarch-Nachweise offen |

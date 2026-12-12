@@ -45,9 +45,9 @@ def validate_compose_project_name(name):
     return name
 
 
-def find_yml_files(path):
+def find_yml_files(path, *, project_only=False):
     """
-    find docker-compose.yml files in path
+    List direct child projects, or select the file of one explicit project.
     (B23: sync os.walk — must be called via run_in_thread/to_thread from
     async contexts, see the wrappers in actions/compose.py)
     """
@@ -55,8 +55,13 @@ def find_yml_files(path):
     base = Path(path)
     if not base.is_dir() or base.is_symlink():
         return matches
-    directories = [base] + sorted((p for p in base.iterdir() if p.is_dir() and not p.is_symlink()), key=lambda p: p.name)
+    directories = [base] if project_only else sorted((p for p in base.iterdir() if p.is_dir() and not p.is_symlink()), key=lambda p: p.name)
     for directory in directories:
+        if not project_only:
+            try:
+                validate_compose_project_name(directory.name)
+            except HTTPException:
+                continue
         for filename in ("compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml"):
             file = directory / filename
             if file.is_file() and not file.is_symlink():

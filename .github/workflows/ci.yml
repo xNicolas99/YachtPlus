@@ -18,6 +18,25 @@ env:
 jobs:
   backend-tests:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: localtest
+          POSTGRES_DB: yacht
+        ports:
+          - 5432/tcp
+        options: --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 20
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: localroot
+          MYSQL_DATABASE: yacht
+          MYSQL_USER: yacht
+          MYSQL_PASSWORD: localtest
+        ports:
+          - 3306/tcp
+        options: --health-cmd "mysqladmin ping -h localhost" --health-interval 5s --health-timeout 5s --health-retries 20
     defaults:
       run:
         working-directory: ./backend
@@ -44,10 +63,24 @@ jobs:
         working-directory: .
         run: python -m unittest discover -s scripts -p 'test_*.py' -v
 
-      - name: Run Alembic migrations on a throwaway SQLite database
+      - name: Verify fresh databases and upgrades on SQLite, PostgreSQL and MySQL
+        env:
+          PG_PORT: ${{ job.services.postgres.ports[5432] }}
+          MYSQL_PORT: ${{ job.services.mysql.ports[3306] }}
+          FERNET_SALT_FILE: ${{ runner.temp }}/migration-salt
         run: |
-          mkdir -p /tmp/yachtplus_alembic
-          DATABASE_URL=sqlite:////tmp/yachtplus_alembic/test.db alembic upgrade head
+          export SECRET_KEY="$(python -c 'import secrets; print(secrets.token_hex(32))')"
+          for url in "sqlite:///$RUNNER_TEMP/yacht.db" \
+                     "postgresql://postgres:localtest@127.0.0.1:$PG_PORT/yacht" \
+                     "mysql://yacht:localtest@127.0.0.1:$MYSQL_PORT/yacht"
+          do
+            export DATABASE_URL="$url"
+            alembic upgrade head
+            alembic check
+            alembic downgrade 20261027_0003
+            alembic upgrade head
+            alembic check
+          done
 
       - name: Build Docker image (smoke)
         run: docker build -t yachtplus:ci-smoke ..

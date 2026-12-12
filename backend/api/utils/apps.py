@@ -1,4 +1,4 @@
-from api.utils.container_stats import memory_usage
+from api.utils.container_stats import memory_sample
 import api.db.models.containers as models
 from api.db.database import SessionLocal
 from api.settings import get_settings
@@ -35,21 +35,13 @@ logger = logging.getLogger(__name__)
 
 
 def conv_ports2data(data, network, network_mode):
-    # `data` is Optional on the DeployForm — every conv_* helper here
-    # used to crash with `TypeError: 'NoneType' object is not iterable`
-    # when the caller didn't pass any ports/labels/volumes/etc., which
-    # then bubbled up through deploy_app as a generic 500.
-    ports = {}
-    if not data:
-        return ports
-    for d in data:
-        cport = d.cport
-        hport = d.hport
-        proto = d.proto
-        if not hport:
-            hport = None
-        ports.update({str(cport) + "/" + proto: hport for d in data})
-    return ports
+    grouped = {}
+    for port in data or ():
+        key = f"{port.cport}/{port.proto or 'tcp'}"
+        host_ip = getattr(port, "host_ip", None)
+        binding = (str(host_ip), port.hport or None) if host_ip else port.hport or None
+        grouped.setdefault(key, []).append(binding)
+    return {key: values[0] if len(values) == 1 else values for key, values in grouped.items()}
 
 
 def conv_portlabels2data(data):
@@ -152,7 +144,14 @@ def conv_volumes2data(data, t_variables=None):
                     detail=f"Volume mount prohibited: {volume.bind}. Allowed paths: {allowed_paths}"
                 )
 
-    volume_data = dict((d.bind, {"bind": d.container, "mode": "rw"}) for d in data)
+    volume_data = {}
+    for volume in data:
+        if volume.bind in volume_data:
+            raise HTTPException(422, "Duplicate bind source. Use distinct host paths.")
+        volume_data[volume.bind] = {
+            "bind": volume.container,
+            "mode": "ro" if getattr(volume, "read_only", False) else "rw",
+        }
 
     return volume_data
 
@@ -366,11 +365,10 @@ async def get_app_stats(app_name):
         cpu_system = 0.0
         cpu_percent = 0.0
 
-        container: DockerContainer = await docker.containers.get(app_name)
+        container = await docker.containers.get(app_name)
         stats = container.stats(stream=True)
         async for line in stats:
-            mem_current = memory_usage(line.get("memory_stats", {}))
-            mem_total = line["memory_stats"]["limit"]
+            mem_current, mem_total, mem_percent = memory_sample(line.get("memory_stats"))
 
             try:
                 cpu_percent, cpu_system, cpu_total = await calculate_cpu_percent2(
@@ -381,12 +379,12 @@ async def get_app_stats(app_name):
                 cpu_percent = await calculate_cpu_percent(line)
 
             full_stats = {
-                "name": line["name"],
-                "time": line["read"],
+                "name": line.get("name", app_name),
+                "time": line.get("read"),
                 "cpu_percent": cpu_percent,
                 "mem_current": mem_current,
-                "mem_total": line["memory_stats"]["limit"],
-                "mem_percent": (mem_current / mem_total) * 100.0,
+                "mem_total": mem_total,
+                "mem_percent": mem_percent,
             }
             yield json.dumps(full_stats)
 
@@ -465,10 +463,15 @@ def format_bytes(size):
 
 
 def conv_cpus2data(cpus):
-    if cpus:
-        return cpus * 10 ** 9
-    else:
+    if cpus is None or cpus == 0:
         return None
+    if not 0 < cpus < 2**63 / 10**9:
+        raise HTTPException(422, "CPU limit is out of range.")
+    nano_cpus = round(cpus * 10**9)
+    if nano_cpus < 1:
+        raise HTTPException(422, "CPU limit is below one nano-CPU.")
+    return nano_cpus
+
 
 def merge_template(form: schemas.DeployForm, template_item) -> schemas.DeployForm:
     """
@@ -532,6 +535,7 @@ def merge_template(form: schemas.DeployForm, template_item) -> schemas.DeployFor
                              cport=cport,
                              proto=proto,
                              hport=hport,
+                             host_ip=bind.get("HostIp") or None,
                              label=""
                          ))
                 else:
@@ -563,7 +567,8 @@ def merge_template(form: schemas.DeployForm, template_item) -> schemas.DeployFor
             if isinstance(v, dict):
                 v_list.append(schemas.VolumesSchema(
                     container=v.get('container', ''),
-                    bind=v.get('bind', '')
+                    bind=v.get('bind', ''),
+                    read_only=v.get('read_only', False)
                 ))
         form.volumes = v_list
 

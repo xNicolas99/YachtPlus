@@ -330,6 +330,7 @@ export default {
       isRefreshing: false,
       host_ip: location.hostname,
       loadTimeout: null,
+      loadController: null,
       loadError: false,
 
       // New State for Modals
@@ -557,21 +558,22 @@ export default {
       await this.loadAppsWithTimeout();
     },
     async loadAppsWithTimeout() {
+      this.loadController?.abort();
+      clearTimeout(this.loadTimeout);
+      const controller = new AbortController();
+      this.loadController = controller;
       this.loadError = false;
-      // Start timeout timer (10 seconds)
-      this.loadTimeout = setTimeout(() => {
-        if (this.isLoading) {
-          this.loadError = true;
-        }
+      const timer = setTimeout(() => {
+        if (!controller.signal.aborted) this.loadError = true;
       }, 10000);
-
+      this.loadTimeout = timer;
       try {
-        const succeeded = await this.readApps();
-        if (succeeded === false) this.loadError = true;
-      } catch (e) {
-        this.loadError = true;
+        const succeeded = await this.readApps({ signal: controller.signal });
+        if (!controller.signal.aborted) this.loadError = succeeded === false;
+      } catch {
+        if (!controller.signal.aborted) this.loadError = true;
       } finally {
-        clearTimeout(this.loadTimeout);
+        clearTimeout(timer);
       }
     }
   },
@@ -642,6 +644,7 @@ export default {
     await this.loadAppsWithTimeout();
   },
   beforeUnmount() {
+    this.loadController?.abort();
     clearTimeout(this.loadTimeout);
   }
 };

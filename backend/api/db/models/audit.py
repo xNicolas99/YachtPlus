@@ -7,7 +7,7 @@ class AuditLog(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     timestamp = Column(DateTime(timezone=True), server_default=func.now())
-    user = Column(String, index=True)
-    action = Column(String, index=True)
-    resource = Column(String, nullable=True) # ID or name of the resource (e.g. container name)
+    user = Column(String().with_variant(String(264), "mysql"), index=True)
+    action = Column(String().with_variant(String(255), "mysql"), index=True)
+    resource = Column(String().with_variant(Text(), "mysql"), nullable=True) # ID or name of the resource (e.g. container name)
     details = Column(Text, nullable=True)

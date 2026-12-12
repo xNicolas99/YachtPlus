@@ -542,3 +542,57 @@ async def test_delete_router_audits_the_removed_volume(db, backup_settings, monk
     monkeypatch.setattr(router, "log_activity", audit)
     assert await router.delete_backup(row.id, db=db, Authorize=None) == {"deleted": True}
     audit.assert_awaited_once_with(db, "admin", "backup.deleted", "fixture-volume")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["disable", "delete", "retain_more"])
+async def test_retention_rechecks_policy_before_each_marker(db, backup_settings, monkeypatch, change):
+    actor = User(username="admin", hashed_password="unused", is_active=True, is_superuser=True)
+    db.add(actor)
+    await db.commit()
+    policy = BackupSchedule(volume="data", enabled=True, retain_count=1, created_by="admin",
+                            created_by_id=actor.id, created_by_version=actor.auth_version)
+    db.add(policy)
+    db.add_all(VolumeBackup(volume="data", status="completed", created_by="admin")
+               for _ in range(4))
+    await db.commit()
+    sessions = async_sessionmaker(bind=db.bind, expire_on_commit=False)
+    monkeypatch.setattr(backups, "SessionLocal", sessions)
+    removed = MagicMock()
+    monkeypatch.setattr(backups, "delete_archive", removed)
+    original = backups.remove_backup
+
+    async def remove_then_change(*args, **kwargs):
+        await original(*args, **kwargs)
+        async with sessions() as other:
+            row = await other.get(BackupSchedule, policy.id)
+            if change == "delete":
+                await other.delete(row)
+            elif change == "disable":
+                row.enabled = False
+            else:
+                row.retain_count = 4
+                row.revision = str(uuid4())
+            await other.commit()
+
+    monkeypatch.setattr(backups, "remove_backup", remove_then_change)
+    await backups._apply_retention("data", policy.id, actor, policy.revision)
+    removed.assert_called_once()
+    assert (await db.scalars(select(VolumeBackup.status))).all() == ["completed"] * 3
+
+
+@pytest.mark.parametrize("count", [0, 1, 2])
+def test_helper_image_with_custom_hostname(backup_settings, monkeypatch, count):
+    backup_settings.BACKUP_HELPER_IMAGE = ""
+    monkeypatch.setenv("HOSTNAME", "custom")
+    client = MagicMock()
+    client.containers.get.side_effect = docker.errors.NotFound("unknown hostname")
+    client.containers.list.return_value = [SimpleNamespace(attrs={"Image": "sha256:test"})] * count
+    client.images.get.return_value = SimpleNamespace(attrs={}, id="sha256:test")
+    if count == 1:
+        assert backups._helper_image(client) == "sha256:test"
+    else:
+        with pytest.raises(ValueError, match="BACKUP_HELPER_IMAGE"):
+            backups._helper_image(client)
+    client.containers.list.assert_called_once_with(
+        all=True, filters={"label": "local.yachtplus.infrastructure=application"})

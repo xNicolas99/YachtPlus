@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.1.4] - 2026-12-12 11:46 CET — Run R-032: 17 Befunde der Projektprüfung behoben
+
+- **Commit** — Dieser Commit, Basis `cd52e96`.
+- **Container** — Die Liste filtert interne Docker-Daten. Updates verlangen Start- und Neustartrechte. Der neue Detailpfad funktioniert auch für den Namen `stats`. Beim Bearbeiten bleiben IP-Adressen, Portbindungen, benannte Volumes, Schreibschutz und Speichergrenzen erhalten. CPU-Limits gehen als ganzzahlige Nano-CPUs an Docker.
+- **Backups und Compose** — Jede automatische Löschmarkierung prüft den aktiven Plan und seine Revision. Die Image-Erkennung berücksichtigt die Rolle `application`. Compose listet verwaltbare Unterverzeichnisse, prüft das zusammengeführte Modell mit einer Override-Datei und sperrt konkurrierende Projektänderungen.
+- **Oberfläche** — Späte und überholte Antworten, fehlende Speicherwerte, Mehrkernlast und Umgebungswerte mit Gleichheitszeichen werden korrekt behandelt. Ungültige Messpunkte beenden den Statistikstream nicht.
+- **Datenbanken** — MySQL-kompatible Spaltentypen und Indizes, Katalog-URLs dort bis 768 Zeichen. SQLite, PostgreSQL 16.2 und MySQL 8.4.13 bestanden lokal Neuinstallation, wiederholtes Upgrade, Downgrade auf `20261027_0003`, erneutes Upgrade und Schemaabgleich. CI um die drei Datenbanken erweitert.
+- **Ergebnis** — 1.121 Backend-Tests mit 13 Warnungen, 353 Frontend-Tests, 67 Skripttests und Produktionsbuild mit Bundle-Prüfung bestanden. Ruff meldet keine Fehler in E9/F63/F7/F82. Im vollständigen informativen Lauf bleiben 786 bestehende Hinweise.
+- **Docker** — Echter Containerwechsel mit lokalem Alpine-Image, zwei Loopback-Bindungen, CPU/RAM und zwei schreibgeschützten Mounts sowie ein Compose-Projekt mit Override bestanden. Der Stack mit Docker-Proxy und Fail2ban bestand den Schutztest einschließlich Neustart. Über den Proxy wurden die Containerliste, Statistiken und die Ersatzerkennung des Backup-Images bei eigenem Hostnamen geprüft. Wegen knappem Speicherplatz liefen aktueller Code und Frontend-Build als schreibgeschützte Mounts im vorhandenen Laufzeit-Image `yachtplus:audit-fixes` mit temporären Daten und Logs.
+- **Aufgeräumt** — Isolierte Stacks, Volumes und temporäre Datenbanken entfernt. Prüfprotokolle lokal aufbewahrt.
+- **Offen** — Neues Release-Image, GitHub Actions und visuelle Browserprüfung für 3.1.4 stehen aus.
+
 ## [3.1.3] - 2026-12-10 09:53 CET — Run R-031: Backup-Upgrade nachgeprüft
 
 - **Commit** — Dieser Commit, Basis `8ab8eae`.

@@ -1,4 +1,4 @@
-from api.utils.container_stats import memory_usage
+from api.utils.container_stats import memory_sample, memory_usage
 import aiodocker
 import json
 import asyncio
@@ -70,16 +70,17 @@ async def stream_stats_generator(request, container_id: str):
                 if await request.is_disconnected():
                     break
 
-                mem_usage = memory_usage(stats.get("memory_stats", {}))
-                mem_limit = stats.get("memory_stats", {}).get("limit", 1)
-                mem_percent = (mem_usage / mem_limit) * 100.0
-
-                cpu_percent = compute_cpu_percent(stats)
+                try:
+                    mem_usage, _, mem_percent = memory_sample(stats.get("memory_stats"))
+                    cpu_percent = compute_cpu_percent(stats)
+                except (TypeError, ValueError, AttributeError, OverflowError):
+                    logger.debug("Skipping invalid Docker sample for %s", container_id)
+                    continue
 
                 payload = {
                     "cpu_percent": round(cpu_percent, 2),
-                    "memory_percent": round(mem_percent, 2),
-                    "memory_usage_mb": round(mem_usage / 1024 / 1024, 2)
+                    "memory_percent": round(mem_percent, 2) if mem_percent is not None else None,
+                    "memory_usage_mb": round(mem_usage / 1024 / 1024, 2) if mem_usage is not None else None
                 }
                 yield {"event": "stats", "data": json.dumps(payload)}
         except asyncio.CancelledError:

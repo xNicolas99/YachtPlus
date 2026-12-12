@@ -214,3 +214,14 @@ def test_upgrade_backfills_stable_account_instances_without_rotating_credentials
             ]
     finally:
         engine.dispose()
+
+
+def test_mysql_can_create_all_tables_and_index_template_urls():
+    from sqlalchemy.dialects import mysql
+    from sqlalchemy.schema import CreateTable
+
+    dialect = mysql.dialect()
+    for table in Base.metadata.sorted_tables:
+        assert str(CreateTable(table).compile(dialect=dialect))
+    url = Base.metadata.tables["templates"].c.url
+    assert url.unique and url.type.dialect_impl(dialect).length == 768

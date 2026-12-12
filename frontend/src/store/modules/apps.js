@@ -58,19 +58,24 @@ const mutations = {
   }
 };
 
+let latestListRequest = 0;
+
 const actions = {
-  async readApps({ commit }) {
+  async readApps({ commit }, options) {
+    const signal = options?.signal;
+    const request = ++latestListRequest;
     await commit("setLoading", true);
     await commit("setAction", "Getting Apps ...");
     const url = "/apps/";
-    return axios
-      .get(url)
+    return (signal ? axios.get(url, { signal }) : axios.get(url))
       .then(response => {
-        var apps = response.data;
+        if (signal?.aborted || request !== latestListRequest) return;
+        const apps = response.data;
         commit("setApps", apps);
         return true;
       })
       .catch(err => {
+        if (signal?.aborted || request !== latestListRequest) return;
         console.error(
           "Failed to load apps: " +
             (err.response?.data?.detail || err.message)
@@ -79,6 +84,7 @@ const actions = {
         return false;
       })
       .finally(() => {
+        if (request !== latestListRequest) return;
         commit("setLoading", false);
         commit("setAction", "");
       });
@@ -110,7 +116,7 @@ const actions = {
   },
   readApp({ commit }, value) {
     const { name, includeSensitive = false } = typeof value === "string" ? { name: value } : value;
-    const url = `/apps/${encodeURIComponent(name.replace(/^\//, ""))}`;
+    const url = `/apps/by-name/${encodeURIComponent(name.replace(/^\//, ""))}/details`;
     const config = includeSensitive ? { params: { include_sensitive: true } } : undefined;
     commit("setLoading", true);
     return new Promise((resolve, reject) => {

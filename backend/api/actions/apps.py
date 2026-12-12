@@ -1,4 +1,4 @@
-from api.utils.container_stats import memory_usage
+from api.utils.container_stats import memory_sample
 from fastapi import HTTPException
 from fastapi.responses import StreamingResponse
 
@@ -33,6 +33,7 @@ import aiodocker
 import asyncio
 import aiostream
 import logging
+from ipaddress import ip_address
 import aiofiles
 import os
 import hashlib
@@ -240,7 +241,7 @@ async def get_apps():
                     "ports": normalize_ports(raw_ports),
                     "short_id": short_id
                 })
-                apps_list.append(attrs)
+                apps_list.append(public_app(attrs))
 
     except HTTPException:
         raise
@@ -293,6 +294,13 @@ async def get_app_logs(app_name):
             logger.error(f"Error fetching logs for {app_name}: {e}")
             return None
 
+def _addresses_overlap(requested, bound):
+    if not requested or not bound:
+        return True
+    left, right = ip_address(requested), ip_address(bound)
+    return left.version == right.version and (left == right or left.is_unspecified or right.is_unspecified)
+
+
 async def check_container_conflicts(data: DeployForm):
     conflicts = []
     async with aiodocker.Docker(url=get_settings().DOCKER_HOST) as docker:
@@ -312,10 +320,10 @@ async def check_container_conflicts(data: DeployForm):
 
         # Check Ports
         if data.ports:
-            requested_ports = set()
+            requested_ports = {}
             for p in data.ports:
                 if p.hport:
-                    requested_ports.add((str(p.hport), p.proto))
+                    requested_ports.setdefault((str(p.hport), p.proto or "tcp"), set()).add(getattr(p, "host_ip", None))
 
             if requested_ports:
                 existing_containers = await docker.containers.list()
@@ -335,7 +343,8 @@ async def check_container_conflicts(data: DeployForm):
                         if not h_port: continue
                         proto = port_cfg.get('Type')
 
-                        if (h_port, proto) in requested_ports:
+                        addresses = requested_ports.get((h_port, proto), ())
+                        if any(_addresses_overlap(ip, port_cfg.get("IP")) for ip in addresses):
                              conflicts.append({
                                  "type": "port",
                                  "port": h_port,
@@ -834,7 +843,13 @@ async def _stat_generator(docker, request, app_name):
         info = await container.show()
         if info["State"]["Status"] == "running":
             async for line in container.stats(stream=True):
-                current_stats = await process_app_stats(line, app_name)
+                try:
+                    current_stats = await process_app_stats(line, app_name)
+                except (TypeError, ValueError, AttributeError, OverflowError):
+                    logger.debug("Skipping invalid Docker sample for %s", app_name)
+                    if await request.is_disconnected():
+                        break
+                    continue
                 if prev_stats != current_stats:
                     yield {
                         "event": "update",
@@ -882,14 +897,7 @@ async def process_app_stats(line, app_name):
     cpu_system = 0.0
     cpu_percent = 0.0
 
-    if "memory_stats" in line:
-        mem_current = memory_usage(line.get("memory_stats", {}))
-        mem_total = line["memory_stats"].get("limit", 1)
-        mem_percent = (mem_current / mem_total) * 100.0
-    else:
-        mem_current = None
-        mem_total = None
-        mem_percent = None
+    mem_current, mem_total, mem_percent = memory_sample(line.get("memory_stats"))
 
     try:
         cpu_percent, cpu_system, cpu_total = await calculate_cpu_percent2(
@@ -905,6 +913,6 @@ async def process_app_stats(line, app_name):
         "mem_total": mem_total,
         "cpu_percent": round(cpu_percent, 1),
         "mem_current": mem_current,
-        "mem_percent": round(mem_percent, 1),
+        "mem_percent": round(mem_percent, 1) if mem_percent is not None else None,
     }
     return full_stats

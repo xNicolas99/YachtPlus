@@ -138,8 +138,9 @@ async def check_app_updates(app_name, Authorize: get_auth_wrapper = Depends(get_
 
 @router.post("/{app_name}/update")
 async def update_container(app_name, Authorize: get_auth_wrapper = Depends(get_auth_wrapper), db: AsyncSession = Depends(get_db)):
-    await auth_check(Authorize)
-    await check_permission("perm_restart", Authorize, db) # Update is effectively a restart/recreate
+    from api.services import operations
+    actor = await operations.resolve_actor(db, Authorize)
+    operations.check_operation_permission(actor, "container.action", "update")
     return await actions.app_update(app_name)
 
 @router.get("/stats")
@@ -155,6 +156,7 @@ async def all_sse_stats(
     stat_generator = actions.all_stat_generator(request)
     return protected_event_source(request, stat_generator)
 
+@router.get("/by-name/{app_name}/details")
 @router.get("/{app_name}")
 async def get_container_details(
     app_name,

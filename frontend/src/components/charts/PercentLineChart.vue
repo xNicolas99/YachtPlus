@@ -13,6 +13,7 @@ export default {
   name: 'PercentLineChart',
   components: { LineChart: Line },
   props: {
+    autoScale: Boolean,
     chartdata: {
       type: Object,
       default: () => ({ labels: [], datasets: [] })
@@ -46,9 +47,8 @@ export default {
           y: {
             beginAtZero: true,
             min: 0,
-            max: 100,
+            ...(this.autoScale ? { suggestedMax: 100 } : { max: 100 }),
             ticks: {
-              stepSize: 1,
               maxTicksLimit: 10
             },
             grid: {

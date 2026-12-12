@@ -44,8 +44,8 @@ class User(Base):
 class APIKEY(Base):
     __tablename__ = "apikeys"
     id = Column(Integer, primary_key=True, index=True)
-    key_name = Column(String, index=True, nullable=False)
-    jti = Column(String, unique=True, index=True, nullable=False)
+    key_name = Column(String().with_variant(String(512), "mysql"), index=True, nullable=False)
+    jti = Column(String().with_variant(String(255), "mysql"), unique=True, index=True, nullable=False)
     # SHA256 hash of the key's unique JTI. Used only as a defence-in-depth
     # lookup value; the actual bearer-token verification relies on the JWT
     # signature and JTI blacklist. The JTI is a high-entropy UUID, so a fast
@@ -67,7 +67,7 @@ class APIKEY(Base):
 class LoginAttempt(Base):
     __tablename__ = "login_attempts"
     id = Column(Integer, primary_key=True, index=True)
-    ip_address = Column(String, index=True)
-    username = Column(String, index=True)
+    ip_address = Column(String().with_variant(String(64), "mysql"), index=True)
+    username = Column(String().with_variant(String(264), "mysql"), index=True)
     timestamp = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
     success = Column(Boolean)

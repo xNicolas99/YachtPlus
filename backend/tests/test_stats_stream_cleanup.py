@@ -12,6 +12,7 @@ The fix:
     message (which could include daemon paths or container IDs).
 """
 import asyncio
+import json
 import pytest
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -143,3 +144,14 @@ async def test_cancellation_propagates_without_swallowing():
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
+
+
+@pytest.mark.asyncio
+async def test_container_stats_stream_recovers_after_missing_or_zero_limits():
+    frames = [_stats_frame(), {}, {"memory_stats": {"limit": 0, "usage": 8}}, None, _stats_frame()]
+    stream = _FakeStatsIter(frames)
+    with _docker_patch(stream):
+        events = [json.loads(e["data"]) async for e in stream_stats_generator(_request(False), "abc")]
+    assert [event["memory_percent"] for event in events] == [25, None, None, 25]
+    assert events[1]["memory_usage_mb"] is None
+    stream.aclose.assert_awaited_once()

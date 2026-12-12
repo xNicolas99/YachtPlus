@@ -195,6 +195,7 @@ account permissions. Terminal input/output is never recorded in the audit log.
 
 YachtPlus uses four action permissions on the `User` model:
 `perm_start`, `perm_stop`, `perm_restart`, and `perm_delete`.
+Both direct and queued container updates require `perm_start` and `perm_restart`.
 Superusers bypass all permission checks.
 
 There is **no dedicated `perm_read` permission**. Read-only views such as
@@ -272,12 +273,20 @@ Fernet salt together. Existing tokens without the new version claim require
 login again; create replacement API keys after upgrading.
 
 Compose projects support `compose.yaml`, `compose.yml`, `docker-compose.yaml`
-and `docker-compose.yml` in direct project directories. YAML must be valid
+and `docker-compose.yml` in direct project directories. Put each project in its
+own subdirectory under `COMPOSE_DIR`. The editor shows the base file. Compose
+actions resolve it together with one standard override file, such as
+`compose.override.yaml` or `docker-compose.override.yml`. If multiple overrides
+exist, keep only one before running an action. YAML must be valid
 before an atomic save; the existing filename is preserved. Deletion runs
 `docker compose down` before removing files and retains them if shutdown fails.
-Saving through a project-directory symlink is rejected before any file change.
+Project changes share a lock. If another action is running, wait for it to
+finish and refresh the project before retrying. Project directory symlinks
+are unsupported.
 Container forms preserve explicitly empty environment values and replace all
-configured template variables within each value.
+configured template variables within each value. When editing a container,
+YachtPlus retains host IP bindings and read-only mounts. Docker volumes are
+reattached by name from the original container.
 Daily automatic Compose updates are disabled by default; set
 `COMPOSE_AUTO_UPDATE=true` to opt in. Manual updates report their completed
 result instead of returning success while the job is still pending.
@@ -293,7 +302,7 @@ result instead of returning success while the job is still pending.
 | `SECURE_COOKIES` | auto (HTTPS request) | Override cookie `Secure` flag explicitly. |
 | `SAME_SITE_COOKIES` | `lax` | Cookie SameSite setting; cookie mutations still require CSRF proof. |
 | `ACCESS_TOKEN_EXPIRE_MINUTES` | `1440` | Normal token/cookie lifetime in minutes; setup uses 15 minutes. |
-| `DATABASE_URL` | `sqlite:////config/yacht.db` | SQLAlchemy URL. `postgresql://` / `mysql+pymysql://` also supported. |
+| `DATABASE_URL` | `sqlite:////config/yacht.db` | SQLAlchemy URL. Supports `postgresql://` and `mysql://`. MySQL limits template catalog URLs to 768 characters. |
 | `YACHT_ALLOWED_HOSTS` | `localhost,127.0.0.1,[::1]` | Comma-separated list for `TrustedHostMiddleware`. |
 | `YACHT_ALLOW_PRIVATE_NETWORK_HOSTS` | `false` in source; enabled in Compose | Permit private/link-local IP literal Host headers; use explicit hostnames for DNS access. |
 | `YACHT_CORS_ORIGINS` | `http://localhost,…` | Comma-separated list for `CORSMiddleware`. |
