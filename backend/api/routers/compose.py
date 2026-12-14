@@ -12,22 +12,10 @@ from api.actions.compose import (
     generate_support_bundle,
     preview_compose,
 )
-from api.auth.auth import auth_check, check_permission, require_superuser
+from api.auth.auth import auth_check, check_permission, require_superuser, require_session_admin
 from api.utils.auth import get_db
 from api.utils.security import limiter
 from api.db.schemas import compose as schemas
-import api.db.crud.users as users_crud
-
-
-async def _require_superuser(Authorize, db: AsyncSession) -> None:
-    await auth_check(Authorize)
-    username = await Authorize.get_jwt_subject()
-    if not username:
-        raise HTTPException(status_code=401, detail="Not logged in.")
-    user = await users_crud.get_user_by_name(db=db, username=username)
-    if not user or not user.is_superuser:
-        raise HTTPException(status_code=403, detail="Superuser required.")
-
 router = APIRouter()
 
 
@@ -98,7 +86,7 @@ async def get_project(
     # secrets (DB passwords, API keys, OIDC client secrets) as `environment`
     # values. Restrict to superusers — perm_start operators can run actions
     # but should not get a free dump of every stack's secrets.
-    await _require_superuser(Authorize, db)
+    await require_session_admin(Authorize, db)
     return await get_compose(project_name)
 
 
@@ -173,5 +161,5 @@ async def get_support_bundle(
 ):
     # Support bundles include compose files, env values, and stack-wide
     # config that often contains secrets. Restrict to superusers.
-    await _require_superuser(Authorize, db)
+    await require_session_admin(Authorize, db)
     return await generate_support_bundle(project_name)

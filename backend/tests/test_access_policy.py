@@ -24,6 +24,7 @@ def configuration(tmp_path, monkeypatch):
         FAIL2BAN_REQUIRED=False,
         FAIL2BAN_STATE_DIR=str(tmp_path / "state"),
         SECURITY_LOG=str(tmp_path / "logs" / "auth.log"),
+        SECURE_COOKIES=None,
         TRUSTED_PROXIES=["127.0.0.1", "::1"],
     )
     monkeypatch.setattr(policy, "get_settings", lambda: settings)
@@ -40,8 +41,8 @@ def ready(settings, timestamp=None, status="ready"):
     return directory
 
 
-def request(client_ip, headers=None):
-    return Request({"type": "http", "method": "GET", "path": "/", "headers": [(key.lower().encode(), value.encode()) for key, value in (headers or {}).items()], "client": (client_ip, 1234), "server": ("localhost", 80), "scheme": "http", "query_string": b""})
+def request(client_ip, headers=None, scheme="http"):
+    return Request({"type": "http", "method": "GET", "path": "/", "headers": [(key.lower().encode(), value.encode()) for key, value in (headers or {}).items()], "client": (client_ip, 1234), "server": ("localhost", 80), "scheme": scheme, "query_string": b""})
 
 
 @pytest.fixture
@@ -113,7 +114,7 @@ def test_explicit_persisted_public_optin(configuration, gated_app):
     configuration.FAIL2BAN_REQUIRED = True
     ready(configuration)
     policy.write_access_policy(True, configuration)
-    assert TestClient(gated_app, client=("8.8.8.8", 1234)).get("/").status_code == 200
+    assert TestClient(gated_app, client=("8.8.8.8", 1234), base_url="https://testserver").get("/").status_code == 200
     policy.write_access_policy(False, configuration)
     assert TestClient(gated_app, client=("8.8.8.8", 1234)).get("/").status_code == 403
 
@@ -250,7 +251,7 @@ def test_existing_websocket_stops_forwarding_after_policy_change(configuration, 
     configuration.FAIL2BAN_REQUIRED = True
     directory = ready(configuration)
     peer = "8.8.8.8" if change == "revoke_public" else "192.168.1.2"
-    with TestClient(gated_app, client=(peer, 1234)).websocket_connect("/echo") as socket:
+    with TestClient(gated_app, client=(peer, 1234)).websocket_connect("wss://testserver/echo") as socket:
         socket.send_text("allowed")
         assert socket.receive_text() == "allowed"
         if change == "ban":
@@ -322,7 +323,7 @@ async def test_public_client_cannot_change_security(configuration, admin):
 async def test_confirmed_change_persists_and_restrict_can_restore(configuration, admin):
     configuration.FAIL2BAN_REQUIRED = True
     ready(configuration)
-    result = await app_settings.update_security_settings(request("192.168.1.2"), app_settings.NetworkAccessUpdate(allow_public=True, confirm_public_access=True), MagicMock(), MagicMock())
+    result = await app_settings.update_security_settings(request("192.168.1.2", scheme="https"), app_settings.NetworkAccessUpdate(allow_public=True, confirm_public_access=True), MagicMock(), MagicMock())
     assert result["allow_public"] and result["can_modify"]
     assert policy.read_access_policy(configuration)["allow_public"]
     result = await app_settings.update_security_settings(request("192.168.1.2"), app_settings.NetworkAccessUpdate(allow_public=False), MagicMock(), MagicMock())
@@ -333,7 +334,7 @@ async def test_confirmed_change_persists_and_restrict_can_restore(configuration,
 async def test_public_optin_refused_when_required_protection_unready(configuration, admin):
     configuration.FAIL2BAN_REQUIRED = True
     with pytest.raises(HTTPException) as error:
-        await app_settings.update_security_settings(request("192.168.1.2"), app_settings.NetworkAccessUpdate(allow_public=True, confirm_public_access=True), MagicMock(), MagicMock())
+        await app_settings.update_security_settings(request("192.168.1.2", scheme="https"), app_settings.NetworkAccessUpdate(allow_public=True, confirm_public_access=True), MagicMock(), MagicMock())
     assert error.value.status_code == 503
     assert not policy.read_access_policy(configuration)["allow_public"]
 
@@ -361,7 +362,7 @@ async def test_nonadmin_cannot_read_or_change_security(configuration, monkeypatc
         await app_settings.get_security_settings(request("192.168.1.2"), MagicMock(), MagicMock())
     assert error.value.status_code == 403
     with pytest.raises(HTTPException) as error:
-        await app_settings.update_security_settings(request("192.168.1.2"), app_settings.NetworkAccessUpdate(allow_public=True, confirm_public_access=True), MagicMock(), MagicMock())
+        await app_settings.update_security_settings(request("192.168.1.2", scheme="https"), app_settings.NetworkAccessUpdate(allow_public=True, confirm_public_access=True), MagicMock(), MagicMock())
     assert error.value.status_code == 403
     assert not policy.read_access_policy(configuration)["allow_public"]
 
@@ -373,7 +374,7 @@ async def test_atomic_policy_write_failure_keeps_previous_policy(configuration, 
     policy.write_access_policy(False, configuration)
     monkeypatch.setattr(policy.os, "replace", MagicMock(side_effect=PermissionError()))
     with pytest.raises(HTTPException) as error:
-        await app_settings.update_security_settings(request("192.168.1.2"), app_settings.NetworkAccessUpdate(allow_public=True, confirm_public_access=True), MagicMock(), MagicMock())
+        await app_settings.update_security_settings(request("192.168.1.2", scheme="https"), app_settings.NetworkAccessUpdate(allow_public=True, confirm_public_access=True), MagicMock(), MagicMock())
     assert error.value.status_code == 503
     assert not policy.read_access_policy(configuration)["allow_public"]
     from pathlib import Path
@@ -387,7 +388,7 @@ async def test_public_optin_requires_mandatory_fail2ban(configuration, admin, he
     if heartbeat_active:
         ready(configuration)
     with pytest.raises(HTTPException) as error:
-        await app_settings.update_security_settings(request("192.168.1.2"), app_settings.NetworkAccessUpdate(allow_public=True, confirm_public_access=True), MagicMock(), MagicMock())
+        await app_settings.update_security_settings(request("192.168.1.2", scheme="https"), app_settings.NetworkAccessUpdate(allow_public=True, confirm_public_access=True), MagicMock(), MagicMock())
     assert error.value.status_code == 503
     assert not policy.read_access_policy(configuration)["allow_public"]
     app_settings._record_network_access_request.assert_not_awaited()
@@ -420,7 +421,7 @@ def test_persisted_public_policy_without_mandatory_protection_blocks_public_webs
     ready(configuration)
     configuration.FAIL2BAN_REQUIRED = False
     with pytest.raises(WebSocketDisconnect) as error:
-        with TestClient(gated_app, client=("8.8.8.8", 1234)).websocket_connect("/echo"):
+        with TestClient(gated_app, client=("8.8.8.8", 1234)).websocket_connect("wss://testserver/echo"):
             pass
     assert error.value.code == 1013
 
@@ -429,7 +430,7 @@ def test_public_websocket_stops_after_mandatory_protection_disabled(configuratio
     policy.write_access_policy(True, configuration)
     configuration.FAIL2BAN_REQUIRED = True
     ready(configuration)
-    with TestClient(gated_app, client=("8.8.8.8", 1234)).websocket_connect("/echo") as socket:
+    with TestClient(gated_app, client=("8.8.8.8", 1234)).websocket_connect("wss://testserver/echo") as socket:
         socket.send_text("allowed")
         assert socket.receive_text() == "allowed"
         configuration.FAIL2BAN_REQUIRED = False
@@ -446,7 +447,7 @@ async def test_failed_required_audit_preserves_network_policy(configuration, adm
     policy.write_access_policy(False, configuration)
     monkeypatch.setattr(app_settings, "_record_network_access_request", AsyncMock(side_effect=HTTPException(503, "Security audit unavailable")))
     with pytest.raises(HTTPException) as error:
-        await app_settings.update_security_settings(request("192.168.1.2"), app_settings.NetworkAccessUpdate(allow_public=True, confirm_public_access=True), MagicMock(), MagicMock())
+        await app_settings.update_security_settings(request("192.168.1.2", scheme="https"), app_settings.NetworkAccessUpdate(allow_public=True, confirm_public_access=True), MagicMock(), MagicMock())
     assert error.value.status_code == 503
     assert not policy.read_access_policy(configuration)["allow_public"]
 
@@ -472,7 +473,7 @@ async def test_network_change_audit_records_requested_action_before_write(config
         committed_before_mutation.append(not policy.read_access_policy(configuration)["allow_public"])
 
     monkeypatch.setattr(app_settings, "_record_network_access_request", acknowledged_audit)
-    result = await app_settings.update_security_settings(request("192.168.1.2"), app_settings.NetworkAccessUpdate(allow_public=True, confirm_public_access=True), MagicMock(), MagicMock())
+    result = await app_settings.update_security_settings(request("192.168.1.2", scheme="https"), app_settings.NetworkAccessUpdate(allow_public=True, confirm_public_access=True), MagicMock(), MagicMock())
     assert committed_before_mutation == [True]
     assert result["allow_public"]
 
@@ -516,3 +517,33 @@ async def test_public_optin_does_not_permit_unknown_login_source(configuration):
     with pytest.raises(HTTPException) as error:
         await security.check_ip_restriction(request("testclient"), MagicMock(), "user")
     assert error.value.status_code == 403
+
+
+def test_public_mode_requires_verified_tls_even_from_a_private_peer(configuration, gated_app):
+    configuration.FAIL2BAN_REQUIRED = True
+    ready(configuration)
+    policy.write_access_policy(True, configuration)
+
+    private = TestClient(gated_app, client=("192.168.1.5", 1234))
+    response = private.get("/", headers={"X-Forwarded-Proto": "https"})
+    assert response.status_code == 403
+    assert "HTTPS" in response.json()["detail"]
+    assert TestClient(gated_app).get("/api/setup/status").status_code == 200
+    assert TestClient(gated_app).get("/", headers={
+        "X-Real-IP": "8.8.8.8", "X-Forwarded-Proto": "https",
+    }).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_public_optin_requires_https_from_local_admin(configuration, admin):
+    configuration.FAIL2BAN_REQUIRED = True
+    ready(configuration)
+    with pytest.raises(HTTPException) as error:
+        await app_settings.update_security_settings(
+            request("192.168.1.2"),
+            app_settings.NetworkAccessUpdate(allow_public=True, confirm_public_access=True),
+            MagicMock(), MagicMock(),
+        )
+    assert error.value.status_code == 422
+    assert not policy.read_access_policy(configuration)["allow_public"]
+    app_settings._record_network_access_request.assert_not_awaited()

@@ -98,9 +98,15 @@ async def update_security_settings(
         raise HTTPException(status_code=403, detail="Security changes require a local client")
     if update.allow_public and not update.confirm_public_access:
         raise HTTPException(status_code=422, detail="Explicit confirmation of public access is required")
+    from api.utils.transport import effective_http_scheme
+
     try:
         if update.allow_public and (not settings.FAIL2BAN_REQUIRED or not fail2ban_active(settings)):
             raise ProtectionUnavailable("Fail2ban protection unavailable")
+        if update.allow_public and (
+            effective_http_scheme(request.scope) != "https" or settings.SECURE_COOKIES is False
+        ):
+            raise HTTPException(422, "Open YachtPlus through a trusted HTTPS proxy with secure cookies before enabling public access.")
         previous = await asyncio.to_thread(read_access_policy, settings)
         await _record_network_access_request(db, user.username, previous["allow_public"], update.allow_public)
         await asyncio.to_thread(write_access_policy, update.allow_public, settings)

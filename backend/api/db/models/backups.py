@@ -34,5 +34,6 @@ class BackupSchedule(Base):
     created_by = Column(String(264), nullable=False)
     created_by_id = Column(Integer, nullable=False)
     created_by_version = Column(String(64), nullable=False)
+    revision = Column(String(36), nullable=False, default=lambda: str(uuid4()))
     last_run_at = Column(DateTime(timezone=True), nullable=True)
     last_error = Column(String(200), nullable=True)

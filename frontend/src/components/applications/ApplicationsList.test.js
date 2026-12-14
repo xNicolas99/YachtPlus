@@ -49,7 +49,7 @@ const flush = async () => { for (let index = 0; index < 5; index++) { await Vue.
 
 function mount(query = {}, readResult = true) {
   const store = createStore({ modules: {
-    auth: { namespaced: true, state: () => ({ username: 'alice' }) },
+    auth: { namespaced: true, state: () => ({ username: 'alice', account: { is_superuser: true } }) },
     snackbar: { namespaced: true, mutations: { setErr: vi.fn() } },
     apps: {
       namespaced: true,
@@ -209,4 +209,10 @@ describe('saved container views', () => {
     expect(mounted.vm.removeDialog).toBe(!succeeded);
     expect(mounted.vm.removing).toBe(false);
   });
+});
+
+
+it('offers resume instead of start in a paused row', () => {
+  const menu = ApplicationsList.methods.rowActions.call({ account: { perm_start: true } }, { State: { Status: 'paused' } });
+  expect(menu.map(action => action.value)).toEqual(['unpause']);
 });

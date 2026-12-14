@@ -95,7 +95,10 @@ def edit_container(client, original, launch_options):
 
 
 def _edit_container_locked(client, original, launch_options):
-    original.reload()
+    try:
+        original.reload()
+    except docker.errors.NotFound:
+        raise HTTPException(409, "The original container was removed. Reload before editing.") from None
     attributes = copy.deepcopy(original.attrs)
     original_name = attributes["Name"].lstrip("/")
     options = copy.deepcopy(launch_options)
@@ -117,9 +120,24 @@ def _edit_container_locked(client, original, launch_options):
         preserved = replacement_config(attributes)
     except ValueError as error:
         raise HTTPException(409, str(error)) from None
+    from api.utils.docker_infrastructure import assert_workload_networks
+    assert_workload_networks(client, attributes)
     _reuse_volume_names(options, attributes)
-    if attributes.get("Config", {}).get("Healthcheck"):
-        options["healthcheck"] = copy.deepcopy(attributes["Config"]["Healthcheck"])
+    # Preserve fields the edit form cannot express, without copying privileged
+    # HostConfig options over the requested security profile.
+    for field, argument in (("Healthcheck", "healthcheck"), ("Entrypoint", "entrypoint"),
+                            ("WorkingDir", "working_dir")):
+        if preserved.get(field):
+            options[argument] = preserved[field]
+    host = preserved["HostConfig"]
+    if host.get("ExtraHosts"):
+        options["extra_hosts"] = host["ExtraHosts"]
+    policy = options.get("restart_policy") or {}
+    previous = host.get("RestartPolicy") or {}
+    if previous.get("Name") == "on-failure" and policy.get("Name", policy.get("name")) == "on-failure":
+        policy.setdefault("MaximumRetryCount", previous.get("MaximumRetryCount", 0))
+    if attributes.get("State", {}).get("Paused"):
+        raise HTTPException(409, "Resume or stop this paused container before editing.")
     endpoints = preserved.get("NetworkingConfig", {}).get("EndpointsConfig", {})
     networks = [(name, client.networks.get(name), endpoint) for name, endpoint in endpoints.items() if name not in ("bridge", "host", "none")]
     requested_network = options.get("network")
@@ -158,8 +176,9 @@ def _edit_container_locked(client, original, launch_options):
         create_options.pop("detach", None)
         creation_attempted = True
         replacement = client.containers.create(**create_options)
-        replacement.start()
-        _wait_started(replacement)
+        if was_running:
+            replacement.start()
+            _wait_started(replacement)
     except Exception as error:
         failures = []
 
@@ -198,7 +217,7 @@ def _edit_container_locked(client, original, launch_options):
         if failures:
             raise HTTPException(502, "Container edit failed and rollback reported errors. The original is retained; inspect server logs.") from error
         raise
-    # Replacement is already healthy/running: cleanup failure must not report
+    # Replacement reached the requested state: cleanup failure must not report
     # a failed deployment or delete its persisted data.
     try:
         original.remove(v=False)

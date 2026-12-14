@@ -37,8 +37,7 @@ def archive_bytes(entries=None):
         for name, kind, payload in entries:
             info = tarfile.TarInfo(name)
             info.type = kind
-            info.uid = 0
-            info.gid = 0
+            info.uid, info.gid = (42, 43) if kind == tarfile.REGTYPE else (0, 0)
             info.mode = 0o6755
             if kind in (tarfile.SYMTYPE, tarfile.LNKTYPE):
                 info.linkname = "../../outside"
@@ -47,22 +46,27 @@ def archive_bytes(entries=None):
     return output.getvalue()
 
 
-def test_archive_rewrite_preserves_data_and_normalizes_ownership(backup_settings):
+def test_archive_rewrite_preserves_data_and_numeric_ownership(backup_settings):
     output = io.BytesIO()
     assert backups.normalize_archive(io.BytesIO(archive_bytes()), output) == 2
     with tarfile.open(fileobj=output) as archive:
         assert archive.extractfile("data/settings.txt").read() == b"example data"
         for entry in archive:
-            assert entry.uid == entry.gid == 1000
+            assert (entry.uid, entry.gid) == ((0, 0) if entry.isdir() else (42, 43))
             assert not entry.mode & 0o6000
 
 
 def test_restore_archive_is_relative_to_new_volume_root(backup_settings):
     output = io.BytesIO()
-    backups.normalize_archive(io.BytesIO(archive_bytes()), output, strip_root=True)
+    backups.normalize_archive(io.BytesIO(archive_bytes()), output)
     with tarfile.open(fileobj=output) as archive:
-        assert archive.getnames() == [".", "settings.txt"]
-        assert archive.extractfile("settings.txt").read() == b"example data"
+        assert archive.getnames() == ["data", "data/settings.txt"]
+    helper = MagicMock()
+    payload = output.getvalue()
+    helper.get_archive.side_effect = lambda *a, **k: (iter([payload[:100], payload[100:]]), {})
+    backups._verify_volume_root(helper, (0, 0, 0o755), float("inf"))
+    with pytest.raises(ValueError, match="permissions"):
+        backups._verify_volume_root(helper, (1234, 2345, 0o750), float("inf"))
 
 
 @pytest.mark.parametrize("name", ["/etc/passwd", "data/../escape", "other/file", "data\\file", "../data/file"])
@@ -299,6 +303,7 @@ async def test_daily_schedule_runs_once_per_due_utc_day(db, backup_settings, mon
     queued = []
 
     async def queue(session, **kwargs):
+        await kwargs["prepare"]()
         row = VolumeBackup(volume="data", status="completed", created_by="admin", operation_id="operation")
         session.add(row)
         await session.commit()
@@ -459,3 +464,140 @@ async def test_one_enqueue_rollback_does_not_stop_other_schedules(db, backup_set
     assert accepted == ["second"]
     rows = {row.volume: row for row in (await db.execute(select(BackupSchedule))).scalars()}
     assert "Scheduled backup failed" in rows["first"].last_error
+
+
+@pytest.mark.asyncio
+async def test_failed_enqueue_retains_same_slot_for_retry(db, backup_settings, monkeypatch):
+    actor = User(username="admin", hashed_password="unused", is_active=True, is_superuser=True)
+    db.add(actor)
+    await db.commit()
+    policy = BackupSchedule(
+        volume="data", enabled=True, hour_utc=0, created_by=actor.username,
+        created_by_id=actor.id, created_by_version=actor.auth_version,
+    )
+    db.add(policy)
+    await db.commit()
+    policy_id = policy.id
+    monkeypatch.setattr(backups, "SessionLocal", async_sessionmaker(bind=db.bind, expire_on_commit=False))
+    attempts = 0
+
+    async def submit(session, **kwargs):
+        nonlocal attempts
+        await kwargs["prepare"]()
+        attempts += 1
+        if attempts == 1:
+            raise HTTPException(429, "Queue full")
+        task = SimpleNamespace(id=str(uuid4()))
+        kwargs["before_commit"](task)
+        await session.commit()
+        return task
+
+    monkeypatch.setattr("api.services.operations.submit_operation", submit)
+    now = datetime(2026, 12, 10, 4, tzinfo=timezone.utc)
+    await backups.run_due_backups(now)
+    assert (await db.get(BackupSchedule, policy_id, populate_existing=True)).last_run_at is None
+    assert (await db.execute(select(VolumeBackup))).scalars().all() == []
+    await backups.run_due_backups(now)
+    await backups.run_due_backups(now)
+    assert attempts == 2
+    assert len((await db.execute(select(VolumeBackup))).scalars().all()) == 1
+
+
+@pytest.mark.asyncio
+async def test_archive_delete_marker_precedes_unlink_and_allows_resume(db, backup_settings, monkeypatch):
+    row = VolumeBackup(volume="data", status="completed", created_by="admin", sha256="checksum")
+    db.add(row)
+    await db.commit()
+    backup_id = row.id
+    actual_commit = db.commit
+
+    async def fail_final_commit():
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise RuntimeError("final commit interrupted")
+        await actual_commit()
+
+    calls = 0
+    removed = MagicMock()
+    monkeypatch.setattr(backups, "delete_archive", removed)
+    monkeypatch.setattr(db, "commit", fail_final_commit)
+    with pytest.raises(RuntimeError, match="interrupted"):
+        await backups.remove_backup(db, backup_id)
+    await db.rollback()
+    assert (await db.get(VolumeBackup, backup_id, populate_existing=True)).status == "deleting"
+    with pytest.raises(HTTPException, match="no longer available"):
+        await backups.lock_restore_source(db, backup_id, "checksum")
+    await db.rollback()
+    monkeypatch.setattr(db, "commit", actual_commit)
+    await backups.remove_backup(db, backup_id)
+    removed.assert_called_with(backup_id)
+    assert await db.get(VolumeBackup, backup_id) is None
+
+
+@pytest.mark.asyncio
+async def test_delete_router_audits_the_removed_volume(db, backup_settings, monkeypatch):
+    from api.routers import backups as router
+
+    row = VolumeBackup(volume="fixture-volume", status="completed", created_by="admin")
+    db.add(row)
+    await db.commit()
+    audit = AsyncMock()
+    monkeypatch.setattr(router, "_administrator", AsyncMock(return_value=SimpleNamespace(username="admin")))
+    monkeypatch.setattr(router, "log_activity", audit)
+    assert await router.delete_backup(row.id, db=db, Authorize=None) == {"deleted": True}
+    audit.assert_awaited_once_with(db, "admin", "backup.deleted", "fixture-volume")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["disable", "delete", "retain_more"])
+async def test_retention_rechecks_policy_before_each_marker(db, backup_settings, monkeypatch, change):
+    actor = User(username="admin", hashed_password="unused", is_active=True, is_superuser=True)
+    db.add(actor)
+    await db.commit()
+    policy = BackupSchedule(volume="data", enabled=True, retain_count=1, created_by="admin",
+                            created_by_id=actor.id, created_by_version=actor.auth_version)
+    db.add(policy)
+    db.add_all(VolumeBackup(volume="data", status="completed", created_by="admin")
+               for _ in range(4))
+    await db.commit()
+    sessions = async_sessionmaker(bind=db.bind, expire_on_commit=False)
+    monkeypatch.setattr(backups, "SessionLocal", sessions)
+    removed = MagicMock()
+    monkeypatch.setattr(backups, "delete_archive", removed)
+    original = backups.remove_backup
+
+    async def remove_then_change(*args, **kwargs):
+        await original(*args, **kwargs)
+        async with sessions() as other:
+            row = await other.get(BackupSchedule, policy.id)
+            if change == "delete":
+                await other.delete(row)
+            elif change == "disable":
+                row.enabled = False
+            else:
+                row.retain_count = 4
+                row.revision = str(uuid4())
+            await other.commit()
+
+    monkeypatch.setattr(backups, "remove_backup", remove_then_change)
+    await backups._apply_retention("data", policy.id, actor, policy.revision)
+    removed.assert_called_once()
+    assert (await db.scalars(select(VolumeBackup.status))).all() == ["completed"] * 3
+
+
+@pytest.mark.parametrize("count", [0, 1, 2])
+def test_helper_image_with_custom_hostname(backup_settings, monkeypatch, count):
+    backup_settings.BACKUP_HELPER_IMAGE = ""
+    monkeypatch.setenv("HOSTNAME", "custom")
+    client = MagicMock()
+    client.containers.get.side_effect = docker.errors.NotFound("unknown hostname")
+    client.containers.list.return_value = [SimpleNamespace(attrs={"Image": "sha256:test"})] * count
+    client.images.get.return_value = SimpleNamespace(attrs={}, id="sha256:test")
+    if count == 1:
+        assert backups._helper_image(client) == "sha256:test"
+    else:
+        with pytest.raises(ValueError, match="BACKUP_HELPER_IMAGE"):
+            backups._helper_image(client)
+    client.containers.list.assert_called_once_with(
+        all=True, filters={"label": "local.yachtplus.infrastructure=application"})

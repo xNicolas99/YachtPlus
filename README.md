@@ -195,6 +195,7 @@ account permissions. Terminal input/output is never recorded in the audit log.
 
 YachtPlus uses four action permissions on the `User` model:
 `perm_start`, `perm_stop`, `perm_restart`, and `perm_delete`.
+Both direct and queued container updates require `perm_start` and `perm_restart`.
 Superusers bypass all permission checks.
 
 There is **no dedicated `perm_read` permission**. Read-only views such as
@@ -249,7 +250,13 @@ access requires mandatory, healthy fail2ban; there is no protection-disable
 switch. The policy persists in `/config/access-policy.json`. The historical
 `YACHT_BLOCK_PUBLIC_IP_LOGIN=false` flag no longer opens public access.
 
-If an external HTTP proxy is used, configure its exact IP/CIDR through
+Before enabling public access, open the settings through a trusted HTTPS proxy.
+Public mode then requires HTTPS for all client addresses outside the app
+container's own loopback. Keep `SECURE_COOKIES` at auto or true for public
+deployments. Existing public deployments should configure the HTTPS proxy
+before upgrading.
+
+Configure the proxy's exact IP/CIDR through
 `YACHT_HTTP_TRUSTED_PROXIES` and recreate the app. nginx validates the trusted
 chain and overwrites client headers. Keep backend `YACHT_TRUSTED_PROXIES` at
 `127.0.0.1,::1`; never trust every LAN client as an HTTP proxy. See
@@ -266,12 +273,24 @@ Fernet salt together. Existing tokens without the new version claim require
 login again; create replacement API keys after upgrading.
 
 Compose projects support `compose.yaml`, `compose.yml`, `docker-compose.yaml`
-and `docker-compose.yml` in direct project directories. YAML must be valid
-before an atomic save; the existing filename is preserved. Deletion runs
+and `docker-compose.yml` in direct project directories. Put each project in its
+own subdirectory under `COMPOSE_DIR`. The editor shows the base file. The
+preview also lists the resolved Docker project, services and images. Compose
+actions combine the base file with one standard override file, such as
+`compose.override.yaml` or `docker-compose.override.yml`. If multiple overrides
+exist, keep only one before running an action. The Compose v2 CLI validates
+drafts before an atomic save. Each directory must resolve to a unique project name.
+The existing filename is preserved. Deletion runs
 `docker compose down` before removing files and retains them if shutdown fails.
-Saving through a project-directory symlink is rejected before any file change.
+Project changes share a lock. If another action is running, wait for it to
+finish and refresh the project before retrying. Project directory symlinks
+are unsupported.
 Container forms preserve explicitly empty environment values and replace all
-configured template variables within each value.
+configured template variables within each value. When editing a container,
+YachtPlus retains host IP bindings and read-only mounts. Docker volumes are
+reattached by name from the original container. Reload stale forms if the
+original no longer exists. Stopped containers stay stopped after editing.
+Resume or stop paused containers before editing them.
 Daily automatic Compose updates are disabled by default; set
 `COMPOSE_AUTO_UPDATE=true` to opt in. Manual updates report their completed
 result instead of returning success while the job is still pending.
@@ -287,7 +306,7 @@ result instead of returning success while the job is still pending.
 | `SECURE_COOKIES` | auto (HTTPS request) | Override cookie `Secure` flag explicitly. |
 | `SAME_SITE_COOKIES` | `lax` | Cookie SameSite setting; cookie mutations still require CSRF proof. |
 | `ACCESS_TOKEN_EXPIRE_MINUTES` | `1440` | Normal token/cookie lifetime in minutes; setup uses 15 minutes. |
-| `DATABASE_URL` | `sqlite:////config/yacht.db` | SQLAlchemy URL. `postgresql://` / `mysql+pymysql://` also supported. |
+| `DATABASE_URL` | `sqlite:////config/yacht.db` | SQLAlchemy URL. Supports `postgresql://` and `mysql://`. MySQL limits template catalog URLs to 768 characters. |
 | `YACHT_ALLOWED_HOSTS` | `localhost,127.0.0.1,[::1]` | Comma-separated list for `TrustedHostMiddleware`. |
 | `YACHT_ALLOW_PRIVATE_NETWORK_HOSTS` | `false` in source; enabled in Compose | Permit private/link-local IP literal Host headers; use explicit hostnames for DNS access. |
 | `YACHT_CORS_ORIGINS` | `http://localhost,…` | Comma-separated list for `CORSMiddleware`. |
@@ -300,7 +319,7 @@ result instead of returning success while the job is still pending.
 | `YACHT_SECURITY_LOG` | `/config/security/auth.log` | Persistent deterministic login-failure log read by fail2ban. |
 | `YACHT_HTTP_TRUSTED_PROXIES` | empty | Validated HTTP proxy IPs/CIDRs used by nginx for client-IP and HTTPS attribution. |
 | `YACHT_TRUSTED_PROXIES` | `127.0.0.1,::1` | Backend peers permitted to supply normalized client headers. |
-| `YACHT_DOCKER_PROXY_NETWORK` | `${COMPOSE_PROJECT_NAME:-yachtplus}_docker_api` in Compose | Network used by rootless update workers; updates never mount the host socket. |
+| `YACHT_DOCKER_PROXY_NETWORK` | `${COMPOSE_PROJECT_NAME:-yachtplus}_docker_api` in Compose | Reserved network for YachtPlus, the proxy and update workers. Workload actions enforce the network name and resolved Docker identity. |
 | `COMPOSE_DIR` | `/compose/` | Compose project directory; trailing slash is optional. |
 | `COMPOSE_AUTO_UPDATE` | `false` | Enable daily automatic Compose pull/recreate jobs. |
 | `BACKUP_DIR` | `/config/backups` | Private persistent volume archives and staging. |

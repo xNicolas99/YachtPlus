@@ -19,7 +19,7 @@ from uuid import UUID, uuid4
 
 import docker
 from fastapi import HTTPException
-from sqlalchemy import select, update
+from sqlalchemy import delete, select, update
 
 from api.db.database import SessionLocal
 from api.db.models.backups import BackupSchedule, VolumeBackup
@@ -97,6 +97,7 @@ def delete_archive(backup_id):
             os.unlink(canonical_id(backup_id) + ".tar", dir_fd=directory)
         except FileNotFoundError:
             pass
+        os.fsync(directory)
 
 
 def _check_deadline(deadline):
@@ -132,7 +133,7 @@ def _check_tar_headers(source, deadline):
         source.seek(original)
 
 
-def normalize_archive(source, destination, *, deadline=None, strip_root=False):
+def normalize_archive(source, destination, *, deadline=None):
     """Validate and rewrite a tar stream without extracting it on this host."""
     deadline = deadline or time.monotonic() + MAX_SECONDS
     _check_tar_headers(source, deadline)
@@ -160,12 +161,15 @@ def normalize_archive(source, destination, *, deadline=None, strip_root=False):
                 total += member.size
                 if total > limit:
                     raise ValueError("Backup exceeds the configured size limit")
-                clean_name = ("/".join(parts[1:]) or ".") if strip_root else name
-                clean = tarfile.TarInfo(clean_name)
+                clean = tarfile.TarInfo(name)
                 clean.type = tarfile.DIRTYPE if member.isdir() else tarfile.REGTYPE
                 clean.size = 0 if member.isdir() else member.size
                 clean.mode = member.mode & 0o777
-                clean.uid = clean.gid = 1000
+                # Restore identity must match the source application. Tar names
+                # are deliberately discarded and setuid/setgid stay stripped.
+                if not 0 <= member.uid < 2**32 - 1 or not 0 <= member.gid < 2**32 - 1:
+                    raise ValueError("Archive contains an invalid numeric owner")
+                clean.uid, clean.gid = member.uid, member.gid
                 clean.mtime = max(0, member.mtime)
                 fileobj = incoming.extractfile(member) if member.isfile() else None
                 try:
@@ -199,7 +203,7 @@ def _helper_image(client):
             return checked(client.containers.get(current).attrs["Image"])
         except docker.errors.NotFound:
             pass
-    apps = client.containers.list(all=True, filters={"label": "local.yachtplus.infrastructure=app"})
+    apps = client.containers.list(all=True, filters={"label": "local.yachtplus.infrastructure=application"})
     if len(apps) == 1:
         return checked(apps[0].attrs["Image"])
     raise ValueError("Configure BACKUP_HELPER_IMAGE with an existing local image for backups")
@@ -258,7 +262,9 @@ def _helper(client, volume, read_only):
     return client.containers.create(
         image=_helper_image(client), command=["/bin/true"], entrypoint=["/bin/true"],
         name="yachtplus-backup-" + uuid4().hex,
-        user="1000:1000", read_only=True, cap_drop=["ALL"],
+        # Docker requires a writable extraction parent for PUT /. The restore
+        # helper never runs, and validated entries are confined to data/.
+        user="1000:1000", read_only=read_only, cap_drop=["ALL"],
         security_opt=["no-new-privileges:true"], network_mode="none", pids_limit=16,
         mem_limit="64m", labels={"local.yachtplus.backup.helper": "true"},
         mounts=[docker.types.Mount(target="/data", source=volume, type="volume", read_only=read_only, no_copy=True)],
@@ -306,6 +312,25 @@ def create_backup_sync(backup_id, volume, confirm_live=False):
             helper.remove(force=True, v=False)
 
 
+def _verify_volume_root(helper, expected, deadline):
+    chunks, _ = helper.get_archive("/data", chunk_size=10240)
+    try:
+        # Docker emits the mount's short name in the first tar header.
+        header = bytearray()
+        for chunk in chunks:
+            _check_deadline(deadline)
+            header.extend(chunk)
+            if len(header) >= tarfile.BLOCKSIZE:
+                break
+        root = tarfile.TarInfo.frombuf(bytes(header[:tarfile.BLOCKSIZE]), "utf-8", "strict")
+        if (root.name != "data" or not root.isdir()
+                or (root.uid, root.gid, root.mode & 0o777) != expected):
+            raise ValueError("Restored volume owner or permissions differ from the backup")
+    finally:
+        if hasattr(chunks, "close"):
+            chunks.close()
+
+
 def restore_backup_sync(backup_id, sha256, target):
     validate_volume_name(target)
     deadline = time.monotonic() + MAX_SECONDS
@@ -313,7 +338,13 @@ def restore_backup_sync(backup_id, sha256, target):
         if hashlib.file_digest(archive, "sha256").hexdigest() != sha256:
             raise ValueError("Backup checksum verification failed")
         archive.seek(0)
-        normalize_archive(archive, normalized, deadline=deadline, strip_root=True)
+        normalize_archive(archive, normalized, deadline=deadline)
+        with tarfile.open(fileobj=normalized, mode="r|") as source:
+            root = source.next()
+            if not root or root.name != "data" or not root.isdir():
+                raise ValueError("Missing volume root metadata")
+            expected = (root.uid, root.gid, root.mode)
+        normalized.seek(0)
         with sync_docker_client() as client:
             client.api.timeout = min(getattr(client.api, "timeout", 60), 60)
             # Docker create-volume is idempotent, so a simple preflight is insufficient:
@@ -332,9 +363,11 @@ def restore_backup_sync(backup_id, sha256, target):
                 if (volume.attrs.get("Labels") or {}).get("local.yachtplus.restore.transaction") != ownership:
                     raise ValueError("Restore destination was created by another operation")
                 helper = _helper(client, target, False)
-                # Strip the validated data/ prefix and write into this mount only.
-                if not helper.put_archive("/data", normalized):
+                # Docker skips metadata for ".". Extract the validated data/
+                # entry itself and read back the mount header before success.
+                if not helper.put_archive("/", normalized):
                     raise ValueError("Docker did not accept the restore archive")
+                _verify_volume_root(helper, expected, deadline)
                 return {"volume": target}
             except Exception:
                 # Never remove an existing/unproven volume after a create-volume race.
@@ -389,6 +422,59 @@ async def restore_is_pending(db, backup_id):
     ).limit(1))).scalar_one_or_none() is not None
 
 
+async def lock_restore_source(db, backup_id, checksum):
+    """Acquire the archive row lock before committing the restore operation."""
+    claimed = await db.execute(update(VolumeBackup).where(
+        VolumeBackup.id == backup_id, VolumeBackup.status == "completed", VolumeBackup.sha256 == checksum,
+    ).values(status="completed"))
+    if claimed.rowcount != 1:
+        raise HTTPException(409, "The backup is no longer available for restore.")
+
+
+async def remove_backup(db, backup_id, *, retention_plan=None):
+    """Commit a deletion marker before unlinking, then finalize idempotently."""
+    eligible = VolumeBackup.status.not_in(("queued", "running"))
+    if retention_plan is not None:
+        schedule_id, revision = retention_plan
+        # The conditional write holds the policy lock through the deletion
+        # marker commit, including on SQLite where FOR UPDATE has no effect.
+        policy = await db.execute(update(BackupSchedule).where(
+            BackupSchedule.id == schedule_id, BackupSchedule.enabled.is_(True),
+            BackupSchedule.revision == revision,
+        ).values(revision=revision))
+        if policy.rowcount != 1:
+            await db.rollback()
+            raise BackupSlotChanged()
+        eligible = VolumeBackup.status == "completed"
+    claimed = await db.execute(update(VolumeBackup).where(
+        VolumeBackup.id == backup_id, eligible,
+    ).values(status="deleting", error=None))
+    if claimed.rowcount != 1:
+        exists = await db.get(VolumeBackup, backup_id)
+        await db.rollback()
+        if exists is None:
+            raise HTTPException(404, "Backup not found")
+        raise HTTPException(409, "A pending backup cannot be deleted")
+    if await restore_is_pending(db, backup_id):
+        await db.rollback()
+        raise HTTPException(409, "A backup with a pending restoration cannot be deleted")
+    volume = await db.scalar(select(VolumeBackup.volume).where(VolumeBackup.id == backup_id))
+    await db.commit()
+
+    try:
+        await asyncio.to_thread(delete_archive, backup_id)
+    except OSError:
+        logger.exception("Could not remove backup archive %s", backup_id)
+        await db.execute(update(VolumeBackup).where(
+            VolumeBackup.id == backup_id, VolumeBackup.status == "deleting",
+        ).values(error="Archive removal did not finish. Retry deletion."))
+        await db.commit()
+        raise HTTPException(503, "Backup storage is unavailable") from None
+    await db.execute(delete(VolumeBackup).where(VolumeBackup.id == backup_id, VolumeBackup.status == "deleting"))
+    await db.commit()
+    return volume
+
+
 async def _assert_admin(username, version):
     if get_settings().DISABLE_AUTH and username == "dev":
         return
@@ -398,37 +484,46 @@ async def _assert_admin(username, version):
             raise ValueError("Backup administrator session is no longer valid")
 
 
-async def _apply_retention(volume, schedule_id, actor):
+async def _apply_retention(volume, schedule_id, actor, revision=None):
     async with SessionLocal() as db:
         schedule = await db.get(BackupSchedule, schedule_id)
         if not schedule or not schedule.enabled or schedule.created_by_id != actor.id or schedule.created_by_version != actor.auth_version:
             return
-        older = (await db.execute(select(VolumeBackup).where(
+        if revision is not None and schedule.revision != revision:
+            return
+        retention_plan = (schedule_id, schedule.revision)
+        older = (await db.execute(select(VolumeBackup.id).where(
             VolumeBackup.volume == volume, VolumeBackup.status == "completed",
         ).order_by(VolumeBackup.created_at.desc(), VolumeBackup.id).offset(schedule.retain_count))).scalars().all()
-        for row in older:
-            if await restore_is_pending(db, row.id):
-                continue
-            await asyncio.to_thread(delete_archive, row.id)
-            await db.delete(row)
-        schedule.last_error = None
-        await db.commit()
+        for backup_id in older:
+            try:
+                await remove_backup(db, backup_id, retention_plan=retention_plan)
+            except BackupSlotChanged:
+                return
+            except HTTPException as error:
+                if error.status_code not in (404, 409):
+                    raise
 
 
-async def _schedule_error(schedule_id, message):
+async def _schedule_error(schedule_id, message, revision=None):
     if not schedule_id:
         return
     async with SessionLocal() as db:
-        schedule = await db.get(BackupSchedule, schedule_id)
-        if schedule:
-            schedule.last_error = message
-            await db.commit()
+        conditions = [BackupSchedule.id == schedule_id]
+        if revision is not None:
+            conditions.append(BackupSchedule.revision == revision)
+        await db.execute(update(BackupSchedule).where(*conditions).values(last_error=message))
+        await db.commit()
 
 
-async def backup_runner(backup_id, actor, confirm_live, report, schedule_id=None):
+async def backup_runner(backup_id, actor, confirm_live, report, schedule_id=None, revision=None):
     try:
         await _assert_admin(actor.username, actor.auth_version)
         async with SessionLocal() as db:
+            if schedule_id and revision is not None:
+                schedule = await db.get(BackupSchedule, schedule_id)
+                if schedule is None or not schedule.enabled or schedule.revision != revision:
+                    raise HTTPException(409, "The backup schedule changed before execution.")
             backup = await db.get(VolumeBackup, backup_id)
             backup.status = "running"
             volume = backup.volume
@@ -444,10 +539,10 @@ async def backup_runner(backup_id, actor, confirm_live, report, schedule_id=None
         await report("Backup archive verified and saved")
         if schedule_id:
             try:
-                await _apply_retention(volume, schedule_id, actor)
+                await _apply_retention(volume, schedule_id, actor, revision)
             except Exception:
                 logger.exception("Backup retention failed for schedule %s", schedule_id)
-                await _schedule_error(schedule_id, "Backup saved, but retention cleanup failed. Check server logs.")
+                await _schedule_error(schedule_id, "Backup saved, but retention cleanup failed. Check server logs.", revision)
         return {"backup_id": backup_id}
     except Exception:
         logger.exception("Volume backup failed: %s", backup_id)
@@ -457,23 +552,27 @@ async def backup_runner(backup_id, actor, confirm_live, report, schedule_id=None
                 backup.status = "failed"
                 backup.error = "Backup failed. Check server logs and volume consistency requirements."
                 await db.commit()
-        await _schedule_error(schedule_id, "Scheduled backup failed. Check Tasks and server logs.")
+        await _schedule_error(schedule_id, "Scheduled backup failed. Check Tasks and server logs.", revision)
         raise ValueError("Volume backup failed; check server logs") from None
 
 
-async def queue_backup(db, *, volume, actor, confirm_live=False, schedule_id=None):
+async def queue_backup(db, *, volume, actor, confirm_live=False, schedule_id=None, revision=None, prepare=None):
     from api.services.operations import submit_operation
     row = VolumeBackup(id=str(uuid4()), volume=validate_volume_name(volume), created_by=actor.username, status="queued")
     db.add(row)
     try:
         async def runner(report):
-            return await backup_runner(row.id, actor, confirm_live, report, schedule_id)
+            return await backup_runner(row.id, actor, confirm_live, report, schedule_id, revision)
         await submit_operation(db, kind="volume.backup", resource=volume, actor=actor, runner=runner,
-                               before_commit=lambda operation: setattr(row, "operation_id", operation.id))
+                               before_commit=lambda operation: setattr(row, "operation_id", operation.id), prepare=prepare)
     except Exception:
         await db.rollback()
         raise
     return row
+
+
+class BackupSlotChanged(Exception):
+    """A concurrent claim or policy edit invalidated the pending submission."""
 
 
 async def run_due_backups(now=None):
@@ -498,25 +597,35 @@ async def run_due_backups(now=None):
                 previous = previous.replace(tzinfo=timezone.utc)
             if now < slot or (previous and previous >= slot):
                 continue
+            revision = schedule.revision
             condition = BackupSchedule.last_run_at.is_(None) if schedule.last_run_at is None else BackupSchedule.last_run_at == schedule.last_run_at
-            claimed = await db.execute(update(BackupSchedule).where(BackupSchedule.id == schedule.id, condition).values(last_run_at=now))
-            await db.commit()
-            if not claimed.rowcount:
-                continue
+            filters = (BackupSchedule.id == schedule_id, BackupSchedule.enabled.is_(True),
+                       BackupSchedule.revision == revision, condition)
+
             actor = (await db.execute(select(User).where(User.username == schedule.created_by))).scalars().first()
             if not actor or not actor.is_active or not actor.is_superuser or actor.id != schedule.created_by_id or actor.auth_version != schedule.created_by_version:
                 logger.warning("Skipping backup schedule with unavailable administrator: %s", schedule.id)
-                schedule.enabled = False
-                schedule.last_error = "Administrator authorization changed; review and save this schedule again."
+                await db.execute(update(BackupSchedule).where(*filters).values(
+                    enabled=False, last_error="Administrator authorization changed; review and save this schedule again.",
+                ))
                 await db.commit()
                 continue
+
+            async def claim_slot():
+                claimed = await db.execute(update(BackupSchedule).where(*filters).values(last_run_at=now, last_error=None))
+                if claimed.rowcount != 1:
+                    raise BackupSlotChanged()
+
             try:
-                await queue_backup(db, volume=schedule.volume, actor=actor, confirm_live=schedule.confirm_live, schedule_id=schedule.id)
+                await queue_backup(db, volume=schedule.volume, actor=actor, confirm_live=schedule.confirm_live,
+                                   schedule_id=schedule_id, revision=revision, prepare=claim_slot)
+            except BackupSlotChanged:
+                continue
             except Exception:
                 await db.rollback()
                 logger.exception("Scheduled volume backup failed: %s", schedule_id)
-                await db.execute(update(BackupSchedule).where(BackupSchedule.id == schedule_id).values(
-                    last_error="Scheduled backup failed. Check Tasks and server logs.",
+                await db.execute(update(BackupSchedule).where(*filters).values(
+                    last_error="Scheduled backup failed. YachtPlus will retry this slot.",
                 ))
                 await db.commit()
 

@@ -14,7 +14,7 @@ import api.db.models  # noqa: F401 - register all mapped tables
 
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
-HEAD = "20261027_0003"
+HEAD = "20261210_0001"
 
 
 @pytest.mark.parametrize(
@@ -105,6 +105,40 @@ def test_upgrade_versioned_database_adds_registration_claim(tmp_path):
     _assert_upgraded(database_path)
 
 
+def test_upgrade_preserves_existing_backup_schedule_and_last_slot(tmp_path):
+    database_path = tmp_path / "backup-schedule-311.db"
+    engine = create_engine(f"sqlite:///{database_path.as_posix()}")
+    try:
+        with engine.begin() as conn:
+            Base.metadata.create_all(conn)
+            conn.execute(text("ALTER TABLE backup_schedules DROP COLUMN revision"))
+            conn.execute(text("CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL)"))
+            conn.execute(text("INSERT INTO alembic_version VALUES ('20261027_0003')"))
+            conn.execute(text("""
+                INSERT INTO backup_schedules (
+                    id, volume, enabled, hour_utc, minute_utc, retain_count, confirm_live,
+                    created_by, created_by_id, created_by_version, last_run_at
+                ) VALUES (
+                    'existing-policy', 'database', 1, 6, 42, 3, 0,
+                    'captain', 1, 'account-version', '2026-10-28 06:42:00'
+                )
+            """))
+
+        _upgrade(database_path)
+        _upgrade(database_path)
+        _assert_upgraded(database_path)
+        with engine.connect() as conn:
+            schedule = conn.execute(text("SELECT * FROM backup_schedules")).mappings().one()
+            assert schedule["volume"] == "database"
+            assert schedule["enabled"] == 1
+            assert (schedule["hour_utc"], schedule["minute_utc"], schedule["retain_count"]) == (6, 42, 3)
+            assert schedule["created_by_version"] == "account-version"
+            assert schedule["last_run_at"] == "2026-10-28 06:42:00"
+            assert schedule["revision"] == ""
+    finally:
+        engine.dispose()
+
+
 def test_upgrade_resumes_partial_credentials_migration_and_encrypts_smtp(tmp_path):
     database_path = tmp_path / "partial.db"
     engine = create_engine(f"sqlite:///{database_path.as_posix()}")
@@ -180,3 +214,14 @@ def test_upgrade_backfills_stable_account_instances_without_rotating_credentials
             ]
     finally:
         engine.dispose()
+
+
+def test_mysql_can_create_all_tables_and_index_template_urls():
+    from sqlalchemy.dialects import mysql
+    from sqlalchemy.schema import CreateTable
+
+    dialect = mysql.dialect()
+    for table in Base.metadata.sorted_tables:
+        assert str(CreateTable(table).compile(dialect=dialect))
+    url = Base.metadata.tables["templates"].c.url
+    assert url.unique and url.type.dialect_impl(dialect).length == 768

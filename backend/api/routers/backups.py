@@ -1,6 +1,7 @@
 """Administrator-only volume archives and opt-in daily schedules."""
 import asyncio
 import logging
+from uuid import uuid4
 
 import docker
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -105,6 +106,7 @@ async def save_schedule(volume: str, payload: ScheduleRequest, db: AsyncSession 
     row.created_by = user.username
     row.created_by_id = user.id
     row.created_by_version = user.auth_version
+    row.revision = str(uuid4())
     row.last_error = None
     try:
         await db.commit()
@@ -185,8 +187,11 @@ async def restore_backup(backup_id: str, payload: RestoreRequest, db: AsyncSessi
         await report("Archive restored into the new volume")
         return {"volume": payload.target_volume}
 
+    async def lock_source():
+        await backups.lock_restore_source(db, row.id, row.sha256)
+
     operation = await submit_operation(db, kind="volume.restore", resource=payload.target_volume, actor=user,
-                                       action=row.id.replace("-", ""), runner=runner)
+                                       action=row.id.replace("-", ""), runner=runner, prepare=lock_source)
     await log_activity(db, user.username, "backup.restore.queued", payload.target_volume)
     return {"operation_id": operation.id, "target_volume": payload.target_volume, "status": operation.status}
 
@@ -194,19 +199,6 @@ async def restore_backup(backup_id: str, payload: RestoreRequest, db: AsyncSessi
 @router.delete("/{backup_id}")
 async def delete_backup(backup_id: str, db: AsyncSession = Depends(get_db), Authorize=Depends(get_auth_wrapper)):
     user = await _administrator(Authorize, db)
-    row = await db.get(VolumeBackup, backups.canonical_id(backup_id))
-    if row is None:
-        raise HTTPException(404, "Backup not found")
-    if row.status in {"queued", "running"}:
-        raise HTTPException(409, "A pending backup cannot be deleted")
-    if await backups.restore_is_pending(db, row.id):
-        raise HTTPException(409, "A backup with a pending restoration cannot be deleted")
-    try:
-        await asyncio.to_thread(backups.delete_archive, row.id)
-    except Exception:
-        logger.exception("Could not delete backup: %s", backup_id)
-        raise HTTPException(503, "Backup storage is unavailable") from None
-    await db.delete(row)
-    await db.commit()
-    await log_activity(db, user.username, "backup.deleted", row.volume)
+    volume = await backups.remove_backup(db, backups.canonical_id(backup_id))
+    await log_activity(db, user.username, "backup.deleted", volume)
     return {"deleted": True}

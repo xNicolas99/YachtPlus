@@ -235,12 +235,12 @@ export default {
     refresh() { return this.pollAll(); },
     handleLogs(name) { this.$router.push({ path: `/apps/${encodeURIComponent(name)}/logs` }); },
     async handleContainerAction(action, name) {
-      if (!["start", "stop", "restart", "remove"].includes(action) || this.pendingActions[name]) return;
+      if (!["start", "unpause", "stop", "restart", "remove"].includes(action) || this.pendingActions[name]) return;
       if (action === "remove" && !window.confirm(`Remove container ${name}? Data outside mounted volumes will be lost.`)) return;
       this.pendingActions[name] = action;
       try {
         await runTrackedOperation(axios, { kind: "container.action", resource: name, action });
-        const messages = { start: "started", stop: "stopped", restart: "restarted", remove: "removed" };
+        const messages = { start: "started", unpause: "resumed", stop: "stopped", restart: "restarted", remove: "removed" };
         this.$store.commit("snackbar/setMessage", `${name} ${messages[action]}.`);
         await this.refresh();
       } catch (error) {

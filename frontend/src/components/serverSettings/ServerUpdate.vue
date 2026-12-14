@@ -17,6 +17,10 @@
       In the process YachtPlus will be restarted and you will be logged
       out.</v-card-text
     >
+    <v-alert v-if="updatable === null" type="info" variant="tonal" class="mx-5 mb-3">
+      Could not verify the installed image against the registry.
+      <v-btn variant="text" :loading="isLoading" @click="checkUpdate">Retry</v-btn>
+    </v-alert>
     <v-btn
       class="mx-5 mb-5"
       color="primary"

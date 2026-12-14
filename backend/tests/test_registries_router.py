@@ -79,3 +79,16 @@ async def test_inspect_returns_metadata_when_available():
         result = await inspect_image(image="nginx", Authorize=MockAuth())
     assert result["description"] == "web server"
     assert result["pulls"] == 1000
+
+
+@pytest.mark.asyncio
+async def test_registry_hints_keep_tag_and_do_not_mix_it_into_repository():
+    info = AsyncMock(return_value={"description": "web"})
+    config = AsyncMock(return_value={"ExposedPorts": {"8080/tcp": {}}, "Volumes": {"/data": {}},
+                                    "Env": ["not public"]})
+    with patch("api.routers.registries.registry_utils.fetch_dockerhub_image_info", info), \
+         patch("api.routers.registries.get_image_config", config):
+        result = await inspect_image(image="nginx:alpine", include_config=True, Authorize=MockAuth())
+    assert info.await_args.args[1] == "library/nginx"
+    config.assert_awaited_once_with("nginx:alpine")
+    assert result == {"description": "web", "ExposedPorts": {"8080/tcp": {}}, "Volumes": {"/data": {}}}

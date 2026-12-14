@@ -68,13 +68,21 @@ def _loop_lock():
     return _submit_locks.setdefault(loop, asyncio.Lock())
 
 
+def _can_retry(kind, action):
+    # Old records only store a display name. It can identify a different
+    # workload by the time an interrupted task is retried.
+    return kind in BUILTIN_KINDS and action not in {"remove", "delete", "kill", "down", "rm"}
+
+
 def public_operation(operation):
     """Explicit allowlist: account versions, payloads and daemon output stay private."""
     result = {
         key: getattr(operation, key)
         for key in ("id", "kind", "resource", "action", "actor", "status", "phase",
                     "error", "created_at", "started_at", "finished_at")
-    } | {"retryable": bool(operation.retry_supported) and operation.kind in BUILTIN_KINDS and operation.status in {"failed", "interrupted"}}
+    } | {"retryable": bool(operation.retry_supported)
+          and _can_retry(operation.kind, operation.action)
+          and operation.status in {"failed", "interrupted"}}
     for key in ("created_at", "started_at", "finished_at"):
         if result[key] is not None and result[key].tzinfo is None:
             # SQLite strips timezone metadata from UTC DateTime values.
@@ -90,7 +98,7 @@ def required_permission(kind, action=None):
     elif kind == "image.pull" and action in (None, "update"):
         permission = "superuser"
     elif kind == "container.deploy":
-        permission = "perm_restart" if action == "edit" else "perm_start"
+        permission = "superuser" if action == "edit" else "perm_start"
     else:
         permission = None
     if not permission:
@@ -170,7 +178,10 @@ async def _builtin_runner(operation, report):
             await apps.app_update(operation.resource)
         else:
             handoff = BackgroundTasks()
-            await apps.app_action(operation.resource, operation.action, handoff)
+            if operation.action == "restart" and actor.is_superuser:
+                await apps.app_action(operation.resource, operation.action, handoff, allow_self_restart=True, refresh=False)
+            else:
+                await apps.app_action(operation.resource, operation.action, handoff, refresh=False)
             if handoff.tasks:
                 await report("Restart requested; reconnect to verify")
                 await handoff()
@@ -246,7 +257,7 @@ async def _execute(operation, runner):
         return Outcome(error=message, status_code=code)
 
 
-async def submit_operation(db, *, kind, resource, actor, action=None, runner=None, before_commit=None):
+async def submit_operation(db, *, kind, resource, actor, action=None, runner=None, before_commit=None, prepare=None):
     """Commit and enqueue work; only code-owned closures may supply a runner.
 
     Callers must authorize the operation before submitting. Account identity and
@@ -266,16 +277,18 @@ async def submit_operation(db, *, kind, resource, actor, action=None, runner=Non
         operation = Operation(kind=kind, resource=resource, action=action, actor=actor.username,
                               actor_id=actor.id, auth_version=actor.auth_version,
                               actor_instance=actor.account_instance or ("development" if actor.id == 0 else ""),
-                              retry_supported=runner is None,
+                              retry_supported=runner is None and _can_retry(kind, action),
                               worker_id=_worker_id, heartbeat_at=_utcnow(),
                               status="queued", phase="Waiting for a worker")
-        db.add(operation)
         try:
+            if prepare:
+                await prepare()
+            db.add(operation)
             await db.flush()
             if before_commit:
                 before_commit(operation)
             await db.commit()
-        except Exception:
+        except (Exception, asyncio.CancelledError):
             await db.rollback()
             raise
         task = asyncio.create_task(_execute(operation, runner), name="operation-" + operation.id)

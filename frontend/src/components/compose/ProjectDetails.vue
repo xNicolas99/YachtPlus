@@ -173,9 +173,7 @@
                 </v-col>
                 <v-col cols="2" class="text--secondary">
                   {{
-                    getStatus(
-                      project.services[service].container_name || service
-                    ) || "not created"
+                    getStatus(service)
                   }}
                 </v-col>
               </v-row>
@@ -600,19 +598,18 @@ export default {
       const published = value.published != null ? `${value.published}:` : "";
       return `${host}${published}${value.target}/${value.protocol || "tcp"}`;
     },
-    getStatus(name) {
-      for (var app in this.apps) {
-        if (
-          this.apps[app].name == name ||
-          this.apps[app].name ==
-            this.project.name.toLowerCase() + "-" + name + "-1" ||
-          this.apps[app].name == this.project.name.toLowerCase() + "_" + name + "_1" ||
-          (this.apps[app].Config?.Labels?.["com.docker.compose.project"] === this.project.name.toLowerCase() &&
-           this.apps[app].Config?.Labels?.["com.docker.compose.service"] === name)
-        ) {
-          return this.apps[app].State.Status;
-        }
-      }
+    getStatus(service) {
+      const project = this.project.runtime_name;
+      if (!project) return "unknown";
+      const replicas = this.apps.filter(app => {
+        const labels = app.Config?.Labels;
+        return labels?.["com.docker.compose.project"] === project &&
+          labels["com.docker.compose.service"] === service;
+      });
+      if (!replicas.length) return "not created";
+      if (replicas.length === 1) return replicas[0].State?.Status || "unknown";
+      const running = replicas.filter(app => app.State?.Status === "running").length;
+      return `${running}/${replicas.length} running`;
     },
 
     async reload() {

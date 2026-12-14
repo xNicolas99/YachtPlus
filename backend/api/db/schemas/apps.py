@@ -1,5 +1,5 @@
 from typing import List, Optional, Literal
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, IPvAnyAddress
 
 
 class PortsSchema(BaseModel):
@@ -7,12 +7,14 @@ class PortsSchema(BaseModel):
     proto: Optional[str] = None
     label: Optional[str] = None
     hport: Optional[str] = None
+    host_ip: IPvAnyAddress | None = None
     model_config = ConfigDict(from_attributes=True)
 
 
 class VolumesSchema(BaseModel):
     container: Optional[str] = None
     bind: Optional[str] = None
+    read_only: bool = False
     model_config = ConfigDict(from_attributes=True)
 
 

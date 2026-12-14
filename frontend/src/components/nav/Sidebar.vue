@@ -29,7 +29,7 @@
     <!-- Grouped nav -->
     <nav class="yp-nav" aria-label="Main navigation">
       <div
-        v-for="group in groups"
+        v-for="group in visibleGroups"
         :key="group.label"
         class="yp-nav-group"
       >
@@ -86,40 +86,47 @@ export default {
       rail: false,
       version: import.meta.env.VITE_VERSION || 'unreleased',
       groups: [
-        {
-          label: 'Workspace',
-          items: [
-            { title: 'Dashboard',  icon: 'mdi-view-dashboard',         path: '/',                  exact: true },
-            { title: 'Containers', icon: 'mdi-package-variant-closed', path: '/apps' },
-            { title: 'Images',     icon: 'mdi-layers',                 path: '/resources/images' },
-            { title: 'Volumes',    icon: 'mdi-database',               path: '/resources/volumes' },
-            { title: 'Networks',   icon: 'mdi-lan',                    path: '/resources/networks' },
-          ],
-        },
-        {
-          label: 'Orchestration',
-          items: [
-            { title: 'Stacks',    icon: 'mdi-docker',                  path: '/projects' },
-            { title: 'Templates', icon: 'mdi-file-document-multiple',  path: '/templates' },
-            { title: 'Tasks', icon: 'mdi-progress-check', path: '/tasks' },
-            { title: 'Backups', icon: 'mdi-backup-restore', path: '/backups' },
-          ],
-        },
-        {
-          label: 'System',
-          items: [
-            { title: 'Users',    icon: 'mdi-account-multiple', path: '/users' },
-            { title: 'Settings', icon: 'mdi-cog',              path: '/settings/info' },
-            { title: 'Update plans', icon: 'mdi-calendar-sync', path: '/settings/update-plans' },
-          ],
-        },
+        { label: 'Workspace', items: [
+          { title: 'Overview', icon: 'mdi-view-dashboard-outline', path: '/', exact: true },
+          { title: 'Containers', icon: 'mdi-package-variant-closed', path: '/apps' },
+          { title: 'Stacks', icon: 'mdi-layers-triple-outline', path: '/projects' },
+          { title: 'Templates', icon: 'mdi-view-grid-outline', path: '/templates' },
+        ] },
+        { label: 'Resources', items: [
+          { title: 'Images', icon: 'mdi-layers-outline', path: '/resources/images' },
+          { title: 'Volumes', icon: 'mdi-database-outline', path: '/resources/volumes' },
+          { title: 'Networks', icon: 'mdi-lan', path: '/resources/networks' },
+        ] },
+        { label: 'Operations', items: [
+          { title: 'Tasks', icon: 'mdi-progress-check', path: '/tasks' },
+          { title: 'Backups', icon: 'mdi-backup-restore', path: '/backups', administrator: true },
+          { title: 'Update plans', icon: 'mdi-calendar-sync-outline', path: '/settings/update-plans', administrator: true },
+        ] },
+        { label: 'Administration', items: [
+          { title: 'Users', icon: 'mdi-account-multiple-outline', path: '/users', administrator: true },
+          { title: 'Settings', icon: 'mdi-cog-outline', path: '/settings/info', administrator: true },
+        ] },
       ],
     };
   },
   computed: {
+    visibleGroups() {
+      const administrator = this.$store.getters["auth/isAdministrator"];
+      return this.groups
+        .map(group => ({ ...group, items: group.items.filter(item => !item.administrator || administrator) }))
+        .filter(group => group.items.length);
+    },
     drawer: {
       get() { return this.modelValue; },
       set(value) { this.$emit('update:modelValue', value); },
+    },
+  },
+  created() {
+    try { this.rail = localStorage.getItem("yp.sidebar.rail") === "true"; } catch { /* Optional preference. */ }
+  },
+  watch: {
+    rail(value) {
+      try { localStorage.setItem("yp.sidebar.rail", String(value)); } catch { /* Optional preference. */ }
     },
   },
   methods: {

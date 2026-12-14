@@ -179,7 +179,7 @@ async def test_update_worker_is_nonroot_and_never_mounts_socket(monkeypatch):
     own = SimpleNamespace(show=AsyncMock(return_value={"Image": "sha256:yacht", "NetworkSettings": {"Networks": {"yacht_docker_api": {}}}}))
     worker = SimpleNamespace(start=AsyncMock(), delete=AsyncMock())
     target = SimpleNamespace(show=AsyncMock(return_value=attributes()))
-    client = SimpleNamespace(containers=SimpleNamespace(get=AsyncMock(side_effect=[target, own, aiodocker.exceptions.DockerError(404, "not found")]), create=AsyncMock(return_value=worker)), networks=SimpleNamespace(get=AsyncMock()))
+    client = SimpleNamespace(containers=SimpleNamespace(get=AsyncMock(side_effect=[target, own, aiodocker.exceptions.DockerError(404, "not found")]), create=AsyncMock(return_value=worker)), networks=SimpleNamespace(get=AsyncMock(return_value=SimpleNamespace(show=AsyncMock(return_value={})))))
     await apps._start_update_worker(client, "web")
     config = client.containers.create.call_args.kwargs["config"]
     assert config["User"] == "1000:1000"
@@ -221,7 +221,9 @@ def test_security_infrastructure_cannot_be_stopped_by_update(identity, monkeypat
 def test_application_self_update_remains_allowed():
     original = attributes()
     original["Config"]["Labels"] = {"local.yachtplus.infrastructure": "application"}
-    update.validate_update_target(original, "tcp://dockerproxy:2375")
+    with pytest.raises(ValueError):
+        update.validate_update_target(original, "tcp://dockerproxy:2375")
+    update.validate_update_target(original, "tcp://dockerproxy:2375", self_id=original["Id"], allow_self=True)
 
 
 @pytest.mark.asyncio

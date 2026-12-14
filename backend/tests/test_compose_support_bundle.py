@@ -33,7 +33,7 @@ def test_support_bundle_empty_yaml_does_not_crash(empty_compose_file, monkeypatc
     monkeypatch.setattr(
         actions_compose,
         "find_yml_files",
-        lambda _path: {"demo": str(empty_compose_file)},
+        lambda _path, *, project_only: {"demo": str(empty_compose_file)},
     )
 
     fake_dclient = MagicMock()
@@ -60,7 +60,7 @@ def test_support_bundle_yaml_without_services_key(tmp_path, monkeypatch):
     monkeypatch.setattr(
         actions_compose,
         "find_yml_files",
-        lambda _path: {"demo": str(compose_file)},
+        lambda _path, *, project_only: {"demo": str(compose_file)},
     )
 
     fake_dclient = MagicMock()

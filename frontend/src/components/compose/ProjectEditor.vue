@@ -42,6 +42,15 @@
       <v-card-text>
         <p class="text-body-2 mb-3">This preview does not change files or restart services. The full configuration below is what will be saved.</p>
         <v-alert v-for="warning in preview.warnings" :key="warning" type="warning" variant="tonal" class="mb-3">{{ warning }}</v-alert>
+        <template v-if="preview.effective_services">
+          <h3 class="text-subtitle-2 mb-2">Effective project · {{ preview.project_name }}</h3>
+          <v-table density="compact" class="mb-4">
+            <thead><tr><th>Service</th><th>Image after overrides</th></tr></thead>
+            <tbody><tr v-for="(image, service) in preview.effective_services" :key="service">
+              <td>{{ service }}</td><td>{{ image || "Built locally" }}</td>
+            </tr></tbody>
+          </v-table>
+        </template>
         <h3 class="text-subtitle-1 mb-2">Affected services</h3>
         <div v-if="preview.affected_services.length" class="d-flex flex-wrap ga-2 mb-4">
           <v-chip v-for="service in preview.affected_services" :key="service.name" size="small" :color="service.change === 'removed' ? 'error' : 'info'">

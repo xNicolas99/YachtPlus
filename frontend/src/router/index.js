@@ -25,6 +25,7 @@ const routes = [
   {
     path: "/backups",
     name: "Backups",
+    meta: { administrator: true },
     component: () => import("../components/backups/Backups.vue")
   },
   {
@@ -64,6 +65,7 @@ const routes = [
       },
       {
         name: "Edit",
+        meta: { administrator: true },
         path: "edit/:appName",
         component: () => import("../components/applications/ApplicationsForm.vue")
       },
@@ -86,8 +88,10 @@ const routes = [
         path: ":appName",
         component: () => import("../components/applications/ApplicationDetails.vue"),
         children: [
+          { path: "", redirect: { name: "Info" } },
           {
             name: "Processes",
+            meta: { administrator: true },
             path: "top",
             component: () => import("../components/applications/ApplicationDetailsComponents/AppProcesses.vue")
           },
@@ -98,6 +102,7 @@ const routes = [
           },
           {
             name: "Logs",
+            meta: { administrator: true },
             path: "logs",
             component: () => import("../components/applications/ApplicationDetailsComponents/AppLogs.vue")
           },
@@ -121,11 +126,13 @@ const routes = [
       },
       {
         name: "Edit Project",
+        meta: { administrator: true },
         path: ":projectName/edit",
         component: () => import("../components/compose/ProjectEditor.vue")
       },
       {
         name: "Project Details",
+        meta: { administrator: true },
         path: ":projectName",
         component: () => import("../components/compose/ProjectDetails.vue")
       }
@@ -150,10 +157,12 @@ const routes = [
   {
     path: "/users",
     component: () => import("../views/UserManagement.vue"),
-    name: "User Management"
+    name: "User Management",
+    meta: { administrator: true }
   },
   {
     path: "/settings",
+    meta: { administrator: true },
     component: () => import("../views/ServerSettings.vue"),
     children: [
       {
@@ -278,6 +287,8 @@ router.beforeEach(async (to, from, next) => {
       next("/login");
     } else if (isLoggedIn && (to.path === "/login" || to.path === "/setup")) {
       next("/");
+    } else if (to.meta.administrator && !store.getters["auth/isAdministrator"]) {
+      next(to.params.appName ? { name: "Info", params: to.params } : { name: "Home" });
     } else {
       next();
     }

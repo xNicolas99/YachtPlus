@@ -1,7 +1,9 @@
 from fastapi import APIRouter, Depends, status, Request, WebSocket, WebSocketDisconnect, Query, HTTPException, Response
-from sse_starlette.sse import EventSourceResponse
+from api.actions.apps import assert_existing_networks
+from api.utils.docker_infrastructure import assert_workload_target, read_self_id
+from api.utils.protected_stream import protected_event_source
 from api.auth.jwt import get_auth_wrapper, get_secret_key, revoke_token, get_current_user_token
-from api.auth.auth import auth_check, check_permission
+from api.auth.auth import auth_check, check_permission, require_session_admin
 from api.utils.security import limiter
 import api.actions.containers as actions
 import asyncio
@@ -99,9 +101,14 @@ async def start_container(
     docker = aiodocker.Docker(url=get_settings().DOCKER_HOST)
     try:
         container = await docker.containers.get(container_id)
+        attrs = await container.show()
+        assert_workload_target(attrs, get_settings().DOCKER_HOST, read_self_id())
+        await assert_existing_networks(docker, attrs)
         await container.start()
         await log_activity(db, user, "start", container_id)
         return {"message": "Container started"}
+    except HTTPException:
+        raise
     except DockerError as e:
         # Map docker daemon errors to their proper HTTP status (404 for
         # "no such container", 409 for "already started", etc.) instead
@@ -136,9 +143,13 @@ async def stop_container(
     docker = aiodocker.Docker(url=get_settings().DOCKER_HOST)
     try:
         container = await docker.containers.get(container_id)
+        attrs = await container.show()
+        assert_workload_target(attrs, get_settings().DOCKER_HOST, read_self_id())
         await container.stop()
         await log_activity(db, user, "stop", container_id)
         return {"message": "Container stopped"}
+    except HTTPException:
+        raise
     except DockerError as e:
         logger.error("Error stopping container %s: %s", container_id, e)
         status_code = safe_http_status(e)
@@ -169,9 +180,14 @@ async def restart_container(
     docker = aiodocker.Docker(url=get_settings().DOCKER_HOST)
     try:
         container = await docker.containers.get(container_id)
+        attrs = await container.show()
+        assert_workload_target(attrs, get_settings().DOCKER_HOST, read_self_id())
+        await assert_existing_networks(docker, attrs)
         await container.restart()
         await log_activity(db, user, "restart", container_id)
         return {"message": "Container restarted"}
+    except HTTPException:
+        raise
     except DockerError as e:
         logger.error("Error restarting container %s: %s", container_id, e)
         status_code = safe_http_status(e)
@@ -202,9 +218,13 @@ async def delete_container(
     docker = aiodocker.Docker(url=get_settings().DOCKER_HOST)
     try:
         container = await docker.containers.get(container_id)
+        attrs = await container.show()
+        assert_workload_target(attrs, get_settings().DOCKER_HOST, read_self_id())
         await container.delete(force=True)
         await log_activity(db, user, "delete", container_id)
         return {"message": "Container deleted"}
+    except HTTPException:
+        raise
     except DockerError as e:
         # 404 for "no such container" is the right answer — the previous
         # blanket 500 made it impossible for the frontend to distinguish
@@ -231,8 +251,7 @@ async def get_container_logs(
     Authorize: get_auth_wrapper = Depends(get_auth_wrapper),
     response: Response = None,
 ):
-    await auth_check(Authorize)
-    await check_permission("perm_start", Authorize, db)
+    await require_session_admin(Authorize, db)
     container_id = _validate_container_id(container_id)
     follow = request.query_params.get("follow", "false").lower() == "true"
     tail = request.query_params.get("tail", "200")
@@ -244,11 +263,11 @@ async def get_container_logs(
     timestamps = request.query_params.get("timestamps", "false").lower() == "true"
 
     if follow:
-        return EventSourceResponse(
-            actions.get_logs_generator(
+        return protected_event_source(
+            request, actions.get_logs_generator(
                 container_id, tail=tail, follow=True, timestamps=timestamps
             ),
-            media_type="text/event-stream",
+            administrator=True,
         )
 
     return await actions.get_logs(container_id, tail=tail, since=since, timestamps=timestamps)
@@ -269,10 +288,7 @@ async def get_container_stats(
     stream = request.query_params.get("stream", "false").lower() == "true"
 
     if stream:
-        return EventSourceResponse(
-            actions.stream_stats_generator(request, container_id),
-            media_type="text/event-stream",
-        )
+        return protected_event_source(request, actions.stream_stats_generator(request, container_id))
 
     return await actions.get_stats(container_id)
 
@@ -376,12 +392,9 @@ async def container_exec_websocket(
             await websocket.close(code=1008)
             return
 
-        # Shell access to a running container is equivalent to start/stop
-        # capability for the container's payload. Gate it behind perm_start
-        # (admins implicitly pass).
-        if not user.is_superuser and not getattr(user, "perm_start", False):
-            logger.warning("WebSocket exec rejected: user %r lacks perm_start", username)
-            await websocket.send_json({"error": "Forbidden: missing permission"})
+        if not user.is_superuser:
+            logger.warning("WebSocket exec rejected: administrator required")
+            await websocket.send_json({"error": "An administrator session is required."})
             await websocket.close(code=1008)
             return
 
@@ -407,6 +420,14 @@ async def container_exec_websocket(
         except Exception as e:
             logger.error(f"Container not found error: {e}")
             await websocket.close(code=1008, reason="Container not found")
+            return
+
+        try:
+            attrs = await container.show()
+            assert_workload_target(attrs, get_settings().DOCKER_HOST, read_self_id())
+            await assert_existing_networks(docker, attrs)
+        except HTTPException:
+            await websocket.close(code=1008, reason="Reserved container or network")
             return
 
         exec_instance = await container.exec(cmd=[shell.strip(), "-i", "-l"], stdin=True, stdout=True, stderr=True, tty=True)
@@ -464,7 +485,7 @@ async def container_exec_websocket(
                         return
                     async with SessionLocal() as db:
                         fresh = (await db.execute(select(User).where(User.username == username))).scalars().first()
-                        if not fresh or not fresh.is_active or fresh.auth_version != claims.get("av") or not (fresh.is_superuser or fresh.perm_start):
+                        if not fresh or not fresh.is_active or fresh.auth_version != claims.get("av") or not fresh.is_superuser:
                             return
                 # The outer policy middleware also guards each input frame.
         tasks = [asyncio.create_task(docker_to_ws()), asyncio.create_task(ws_to_docker()), asyncio.create_task(session_guard())]

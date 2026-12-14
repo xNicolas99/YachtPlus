@@ -17,6 +17,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.websockets import WebSocketDisconnect
 
 from api.settings import get_settings
+from api.utils.transport import effective_http_scheme
 
 LOCAL_NETWORKS = ("127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "::1/128", "fc00::/7")
 _LOCAL_RANGES = tuple(ipaddress.ip_network(value) for value in LOCAL_NETWORKS)
@@ -175,8 +176,8 @@ def security_status(settings=None):
     }
 
 
-def client_access_allowed(client_ip, settings):
-    policy = read_access_policy(settings)
+def client_access_allowed(client_ip, settings, policy=None):
+    policy = read_access_policy(settings) if policy is None else policy
     if is_local_client(client_ip):
         return True
     if not policy["allow_public"]:
@@ -187,6 +188,25 @@ def client_access_allowed(client_ip, settings):
     if not getattr(settings, "FAIL2BAN_REQUIRED", False):
         raise ProtectionUnavailable("Public access requires mandatory fail2ban")
     return True
+
+
+def access_error(scope, client_ip, settings=None):
+    if not is_usable_client(client_ip):
+        return 403, "Invalid client address"
+    settings = settings or get_settings()
+    try:
+        policy = read_access_policy(settings)
+        if not client_access_allowed(client_ip, settings, policy):
+            return 403, "Access restricted to local networks"
+        if policy["allow_public"] and settings.FAIL2BAN_REQUIRED and client_ip not in {"127.0.0.1", "::1"}:
+            if effective_http_scheme(scope) != "https":
+                return 403, "HTTPS is required in public access mode"
+        if check_protection(client_ip, settings):
+            return 403, "IP temporarily blocked"
+    except ProtectionUnavailable:
+        return 503, "Security protection unavailable"
+    scope["yachtplus.public_access"] = policy["allow_public"]
+    return None
 
 
 class AccessPolicyMiddleware:
@@ -212,16 +232,10 @@ class AccessPolicyMiddleware:
             or canonical_ip(request.headers.get("x-real-ip")) is None
         ):
             return await self._deny(scope, receive, send, 403, "Internal endpoint")
-        if not is_usable_client(client_ip):
-            return await self._deny(scope, receive, send, 403, "Invalid client address")
-        try:
-            settings = get_settings()
-            if not client_access_allowed(client_ip, settings):
-                return await self._deny(scope, receive, send, 403, "Access restricted to local networks")
-            if check_protection(client_ip, settings):
-                return await self._deny(scope, receive, send, 403, "IP temporarily blocked")
-        except ProtectionUnavailable:
-            return await self._deny(scope, receive, send, 503, "Security protection unavailable")
+        settings = get_settings()
+        error = access_error(scope, client_ip, settings)
+        if error:
+            return await self._deny(scope, receive, send, *error)
         if internal:
             return await Response(status_code=204)(scope, receive, send)
         if scope["type"] == "websocket":
@@ -235,14 +249,8 @@ class AccessPolicyMiddleware:
             nonlocal closed
             if closed:
                 return 1008
-            code = None
-            try:
-                if not client_access_allowed(client_ip, settings):
-                    code = 1008
-                elif check_protection(client_ip, settings):
-                    code = 1008
-            except ProtectionUnavailable:
-                code = 1013
+            error = access_error(scope, client_ip, settings)
+            code = (1013 if error[0] == 503 else 1008) if error else None
             if code:
                 closed = True
                 await send({"type": "websocket.close", "code": code, "reason": "Security policy changed"})

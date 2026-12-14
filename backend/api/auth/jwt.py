@@ -289,37 +289,14 @@ class AuthWrapper:
         response.delete_cookie("csrf_access_token", path="/")
 
     def _resolve_secure_flag(self) -> bool:
-        """Decide whether to mark the access-token cookie Secure.
+        from api.utils.transport import effective_http_scheme
 
-        Three cases:
-          - settings.SECURE_COOKIES is True  -> always Secure (admin opted in).
-          - settings.SECURE_COOKIES is False -> never Secure (admin opted out).
-          - settings.SECURE_COOKIES is None  -> auto: Secure only if THIS
-            request is HTTPS. We check the URL scheme first; behind nginx
-            that's always http://, so we also honour X-Forwarded-Proto.
-            (X-Forwarded-Proto is set by *our own* nginx in nginx.conf, so
-            trusting it here is safe — a remote attacker can't reach the
-            gunicorn worker except through that proxy.)
-
-        Without this auto-detect the LAN/HTTP setup flow was unrecoverable:
-        the browser refused the Secure cookie over http://192.168.x.y and
-        every subsequent /2fa/* call returned 401.
-        """
+        scope = self.request.scope
+        https = effective_http_scheme(scope) == "https"
+        if scope.get("yachtplus.public_access") and https:
+            return True
         explicit = settings.SECURE_COOKIES
-        if explicit is True:
-            return True
-        if explicit is False:
-            return False
-        scheme = (self.request.url.scheme or "").lower()
-        if scheme == "https":
-            return True
-        forwarded_proto = self.request.headers.get("x-forwarded-proto", "")
-        # The header can be a comma-separated list ("https, http") when
-        # there are multiple proxies; the FIRST hop is the one closest
-        # to the original client, which is what we care about.
-        if forwarded_proto.split(",")[0].strip().lower() == "https":
-            return True
-        return False
+        return https if explicit is None else explicit
 
     def set_access_cookies(self, token, response, max_age=None):
         try:

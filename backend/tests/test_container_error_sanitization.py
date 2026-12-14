@@ -54,6 +54,7 @@ def docker_host(monkeypatch):
 
 
 def _patch_docker(container_mock):
+    container_mock.show = AsyncMock(return_value={})
     docker_instance = MagicMock()
     docker_instance.containers = MagicMock()
     docker_instance.containers.get = AsyncMock(return_value=container_mock)

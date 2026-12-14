@@ -371,3 +371,18 @@ def test_legacy_rechecks_exclusions_between_projects_and_before_recreation(tmp_p
         action.assert_called_once_with("pulling", "pull")
     finally:
         engine.dispose()
+
+
+def test_global_update_continues_after_failed_pull(tmp_path, monkeypatch):
+    url = "sqlite:///" + str(tmp_path / "policy.db")
+    engine = create_engine(url)
+    UpdatePlan.__table__.create(engine)
+    engine.dispose()
+    monkeypatch.setattr(watchtower, "get_settings", lambda: SimpleNamespace(
+        COMPOSE_AUTO_UPDATE=True, COMPOSE_DIR=str(tmp_path), DATABASE_URL=url))
+    monkeypatch.setattr(watchtower, "find_yml_files", lambda _: {"aaa": "file", "bbb": "file"})
+    action = MagicMock(side_effect=[HTTPException(400, "pull failed"), None, None])
+    monkeypatch.setattr(watchtower, "_compose_action_sync", action)
+    with pytest.raises(RuntimeError, match="aaa"):
+        watchtower.update_all_projects()
+    assert [c.args for c in action.call_args_list] == [("aaa", "pull"), ("bbb", "pull"), ("bbb", "up")]

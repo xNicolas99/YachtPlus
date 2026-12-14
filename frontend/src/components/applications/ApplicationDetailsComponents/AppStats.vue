@@ -7,28 +7,29 @@
     >
       Start the app to view stats
     </v-card-text>
+    <v-card-text v-else-if="!stats.time.length" class="yp-muted">Waiting for the first Docker sample…</v-card-text>
     <div v-else>
       <v-card color="foreground" flat>
         <v-card-title>
-          CPU Usage {{ stats.cpu_percent[stats.cpu_percent.length - 1] }}%
+          CPU Usage {{ formatPercent(stats.cpu_percent.at(-1)) }}
         </v-card-title>
         <v-card-subtitle>
-          (0-100%) <br />
-          Max: {{ Math.max.apply(Math, stats.cpu_percent) }}%
+          100% per CPU core <br />
+          Max: {{ formatPercent(peak(stats.cpu_percent)) }}
         </v-card-subtitle>
-        <PercentLineChart :chartdata="fillCPU(stats.cpu_percent, stats.time)" />
+        <PercentLineChart auto-scale :chartdata="fillCPU(stats.cpu_percent, stats.time)" />
       </v-card>
       <v-card color="foreground" flat>
         <v-card-title>
-          Memory Usage {{ stats.mem_percent[stats.mem_percent.length - 1] }}%,
+          Memory Usage {{ formatPercent(stats.mem_percent.at(-1)) }},
           {{ formatBytes(stats.mem_current[stats.mem_current.length - 1]) }}/{{
             formatBytes(stats.mem_total[stats.mem_total.length - 1])
           }}
         </v-card-title>
         <v-card-subtitle>
           (0-100%) <br />
-          Max: {{ Math.max.apply(Math, stats.mem_percent) }}%,
-          {{ formatBytes(Math.max.apply(Math, stats.mem_current), 2) }}/{{
+          Max: {{ formatPercent(peak(stats.mem_percent)) }},
+          {{ formatBytes(peak(stats.mem_current), 2) }}/{{
             formatBytes(stats.mem_total[stats.mem_total.length - 1])
           }}
         </v-card-subtitle>
@@ -49,7 +50,15 @@ export default {
     return {};
   },
   methods: {
+    peak(values) {
+      const samples = values.filter(Number.isFinite);
+      return samples.length ? Math.max(...samples) : null;
+    },
+    formatPercent(value) {
+      return Number.isFinite(value) ? `${value}%` : "—";
+    },
     formatBytes(bytes, decimals = 2) {
+      if (!Number.isFinite(bytes)) return "—";
       if (bytes === 0) return "0 Bytes";
 
       const k = 1024;

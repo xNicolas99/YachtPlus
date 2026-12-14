@@ -55,26 +55,35 @@ but queued work still rechecks current credentials and permissions. Deployment
 payloads and secret values are not stored in task records. Generic Retry is only
 available for allowlisted operations whose inputs can be reconstructed safely;
 custom scheduled/backup/deployment runners require their original workflow.
+For remove, delete, kill, down or rm, check the current resource before starting
+a fresh action. A reused name could identify an entirely different workload.
 
 ## Preview Compose changes
 
 Open a stack editor, modify the YAML, then choose **Preview changes**. The server
-validates bounded YAML without modifying any project file. The preview shows:
+validates bounded YAML and runs `docker compose config` on the proposed file.
+Duplicate keys and invalid Compose options prevent saving. The preview shows
 
-- affected services;
+- the resolved Docker project name and the services and images after overrides,
+- affected services in the base file,
 - the normalized result, including automatically added restricted defaults;
 - a comparison against the saved Compose file;
 - a downloadable complete diff when the visible preview is truncated.
 
 Review and acknowledge the current preview before saving. Editing the name or
-content invalidates that acknowledgement. If another save changes the source
-file, saving an older preview returns 409 and requires a new preview. Writes are
+content invalidates that acknowledgement. If the source, selected override or
+resolved model changes, an older confirmation is rejected. Preview again.
+Each project folder needs a unique effective Compose name. Resolve any
+collision before managing those stacks. Changing the name can create a
+separate stack, so verify the existing containers and volume names first. Writes are
 serialized across API processes. Navigating away or closing the browser warns
 about unsaved edits; draft YAML remains in memory rather than browser storage.
 
 Preview and raw YAML writes require an active administrator and reject API keys.
-The existing write endpoint remains compatible with clients that do not send the
-optional preview token. Saving does not itself recreate running services.
+The existing write endpoint accepts clients without the optional preview token.
+Saving does not recreate running services. When an action runs, YachtPlus checks
+the effective Compose model for protected services and networks and executes
+that inspected model.
 
 ## Volume backups and restoration
 
@@ -102,15 +111,24 @@ separately on its schedule.
 
 The restore wizard verifies the checksum and contents, requires a **new** volume
 name, and asks for confirmation. An existing destination is refused, including
-concurrent creation detected through transaction labels. Restored ownership is
-normalized to UID/GID `1000:1000`; application permissions must be compatible.
-Check the new volume with the application before switching it into production.
-The source volume is never replaced. Active restores protect their source archive
-from ordinary deletion and retention cleanup.
+concurrent creation detected through transaction labels. New archives retain
+numeric UID/GID and strip setuid/setgid bits. Docker requires the parent
+directory of the volume mount to be writable to restore its root metadata.
+Only the never-started restore helper has a writable container filesystem.
+The archive is confined to the new data mount. Success requires matching
+owner, group and permissions on its root. Archives made by older releases
+may already contain ownership normalized to 1000:1000, and a restore cannot
+recover owners that were absent from the archive. Verify the restored volume
+with the application before switching to it.
+
+An admitted restore protects its archive from retention and manual deletion.
+Deletion first records its intent, then removes the file. If it is interrupted,
+select **Retry deletion** for the entry in Backups.
 
 Daily schedules specify a UTC hour/minute and keep the newest 1–30 completed
 archives for that volume, including manually created archives. They run while
-YachtPlus is available. Retention runs after a successful scheduled backup. An
+YachtPlus is available. If submission fails, the same eligible slot can be
+retried. Retention runs after a successful scheduled backup. An
 administrator credential/permission change invalidates the schedule's approval;
 review and save it again. A failed scan, full queue or failed archive is shown
 rather than reported as success. Delete an unwanted schedule explicitly.

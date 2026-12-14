@@ -126,6 +126,7 @@ async def test_get_container_stats_returns_action_result(mock_auth_enabled):
 
 
 def _patch_docker(container_mock):
+    container_mock.show = AsyncMock(return_value={})
     """Build a context manager that patches aiodocker.Docker.
 
     The returned Docker instance has .containers.get awaitable returning

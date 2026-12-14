@@ -103,7 +103,7 @@ async def create_deployment(
         raise HTTPException(403, "API keys cannot create deployments")
     operations.check_actor_permission(actor, "perm_start")
     if template.edit:
-        operations.check_actor_permission(actor, "perm_restart")
+        operations.check_actor_permission(actor, "superuser")
     if template.template_id:
         item = await template_crud.read_app_template(db, template.template_id)
         if item:

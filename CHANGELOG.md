@@ -7,6 +7,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.1.5] - 2026-12-14 15:39 CET — Run R-033 · Folgeprüfung mit 18 Befunden
+
+- **Commit** — Dieser Commit, Basis `7c0b28e`.
+- **Daten und Aktionen** — Restore überträgt und prüft Eigentümer und Modus des Volume-Stammverzeichnisses. Veraltete Bearbeitungen werden abgelehnt. Gestoppte Container bleiben gestoppt. Entrypoint, Arbeitsordner, zusätzliche Hosts und Neustartlimit bleiben erhalten. Destruktive Aufgaben lassen sich nicht pauschal wiederholen. Die Auftragsausführung benötigt keinen nachgelagerten Listenabruf.
+- **Compose** — Die CLI prüft Entwürfe vor dem Speichern. Mehrdeutige Skalare bleiben erhalten, doppelte Schlüssel werden abgewiesen. Die Vorschau zeigt wirksame Dienste und Images und berücksichtigt Overrides im Bestätigungstoken. Laufzeitsperren und Kollisionsprüfung verwenden den Docker-Projektnamen. Dienste mit Punkt werden unterstützt.
+- **Betrieb und UI** — Updateabgleich über die verwendete Image-ID. Fehler im globalen Update unterbrechen keine Folgeprojekte. Ausfälle und fehlende Speicherlimits sind erkennbar. Dienststatus über Compose-Labels, vollständige Projektdetails nach Aktionen, Fortsetzen pausierter Container und unverbindliche Registry-Hinweise.
+- **Verifiziert** — 1.140 Backend-Tests mit 13 Warnungen sowie 3 separat aktivierte Docker-Tests, 359 Frontend-Tests und 67 Skripttests bestanden. Produktionsbuild mit Bundle-Prüfung, SQLite-Neuinstallation, Downgrade auf `20261027_0003`, erneutes Upgrade und Schemaabgleich bestanden. Ruff E9/F63/F7/F82 ohne Befund. Der informative Gesamtlauf meldet 785 Hinweise.
+- **Docker** — Image 3.1.5 gebaut, Inhalt und Start geprüft. Compose-Vorschau und Speichern mit eingebauter CLI 2.29.1 bestanden. Echter Stack mit Docker-Proxy und Fail2ban einschließlich Schutzwiederherstellung bestanden. Über den Proxy blieben am Volume-Stamm 1234:2345 und 0750 sowie Inhalt und Schreibzugriff erhalten.
+- **Aufgeräumt** — Isolierter Stack, Testvolumes, temporäre Datenbank und ungenutzte YachtPlus-Buildcaches entfernt. Lokale Protokolle erhalten.
+- **Offen bei Commit** — GitHub-Prüfungen und Veröffentlichung. Keine visuelle Browserabnahme in diesem Run.
+
+## [3.1.4] - 2026-12-12 11:46 CET — Run R-032: 17 Befunde der Projektprüfung behoben
+
+- **Commit** — Dieser Commit, Basis `cd52e96`.
+- **Container** — Die Liste filtert interne Docker-Daten. Updates verlangen Start- und Neustartrechte. Der neue Detailpfad funktioniert auch für den Namen `stats`. Beim Bearbeiten bleiben IP-Adressen, Portbindungen, benannte Volumes, Schreibschutz und Speichergrenzen erhalten. CPU-Limits gehen als ganzzahlige Nano-CPUs an Docker.
+- **Backups und Compose** — Jede automatische Löschmarkierung prüft den aktiven Plan und seine Revision. Die Image-Erkennung berücksichtigt die Rolle `application`. Compose listet verwaltbare Unterverzeichnisse, prüft das zusammengeführte Modell mit einer Override-Datei und sperrt konkurrierende Projektänderungen.
+- **Oberfläche** — Späte und überholte Antworten, fehlende Speicherwerte, Mehrkernlast und Umgebungswerte mit Gleichheitszeichen werden korrekt behandelt. Ungültige Messpunkte beenden den Statistikstream nicht.
+- **Datenbanken** — MySQL-kompatible Spaltentypen und Indizes, Katalog-URLs dort bis 768 Zeichen. SQLite, PostgreSQL 16.2 und MySQL 8.4.13 bestanden lokal Neuinstallation, wiederholtes Upgrade, Downgrade auf `20261027_0003`, erneutes Upgrade und Schemaabgleich. CI um die drei Datenbanken erweitert.
+- **Ergebnis** — 1.121 Backend-Tests mit 13 Warnungen, 353 Frontend-Tests, 67 Skripttests und Produktionsbuild mit Bundle-Prüfung bestanden. Ruff meldet keine Fehler in E9/F63/F7/F82. Im vollständigen informativen Lauf bleiben 786 bestehende Hinweise.
+- **Docker** — Echter Containerwechsel mit lokalem Alpine-Image, zwei Loopback-Bindungen, CPU/RAM und zwei schreibgeschützten Mounts sowie ein Compose-Projekt mit Override bestanden. Der Stack mit Docker-Proxy und Fail2ban bestand den Schutztest einschließlich Neustart. Über den Proxy wurden die Containerliste, Statistiken und die Ersatzerkennung des Backup-Images bei eigenem Hostnamen geprüft. Wegen knappem Speicherplatz liefen aktueller Code und Frontend-Build als schreibgeschützte Mounts im vorhandenen Laufzeit-Image `yachtplus:audit-fixes` mit temporären Daten und Logs.
+- **Aufgeräumt** — Isolierte Stacks, Volumes und temporäre Datenbanken entfernt. Prüfprotokolle lokal aufbewahrt.
+- **Offen** — Neues Release-Image, GitHub Actions und visuelle Browserprüfung für 3.1.4 stehen aus.
+
+## [3.1.3] - 2026-12-10 09:53 CET — Run R-031: Backup-Upgrade nachgeprüft
+
+- **Commit** — Dieser Commit, Basis `8ab8eae`.
+- **Geändert** — Ein SQLite-Regressionstest prüft, dass beim wiederholten Upgrade eines 3.1.1-Schemas der Backup-Plan, sein letztes Zeitfenster und die Kontobindung erhalten bleiben.
+- **Ergebnis** — 1.091 Backend- und 347 Frontend-Tests, Produktionsbuild mit Bundle-Gates und SQLite-Neuinstallation bestanden. PostgreSQL 16.16 bestand Neuinstallation, Upgrade von 3.1.1 mit vorhandenem Backup-Plan und Downgrade der Backup-Migration mit erneutem Upgrade.
+- **MySQL 8.4.13** — Die Backup-Migration bestand mit der Backup-Tabelle aus 3.1.1. Ein vollständiger Neuaufbau scheitert in 3.1.1 und 3.1.2 an unbeschränkten `VARCHAR`-Spalten, zuerst bei `login_attempts.ip_address`.
+- **Browser** — Chromium bei 320 Pixeln. Ein Operator mit reinem Startrecht konnte einen echten Container starten und per Tastatur zu den Live-Metriken wechseln. Geschützte Container-Links führten ohne sensible Abfrage auf die Übersicht. Geprüft mit dem lokalen 3.1.2-Image und Docker-Proxy.
+- **Aufgeräumt** — Temporäre Stacks und Datenbankdaten entfernt. Die Prüfprotokolle bleiben zur Abnahme erhalten.
+
+## [3.1.2] - 2026-12-10 09:39 CET — Run R-030: Audit-Fixes und Container-Arbeitsbereich
+
+- **Commit** — Dieser Commit, Basis `d8ccef1`.
+- **Geändert** — YP-01 bis YP-07. Docker-Verwaltungsnetz und Infrastruktur gegen Workload-Aktionen gesperrt. Compose führt das geprüfte, effektive Projektmodell aus. Container-Metadaten sind standardmäßig reduziert. Terminal, Rohkonfiguration, Compose-YAML, Logs und Diagnose-Exporte erfordern eine aktuelle Admin-Sitzung. Laufende SSE-Streams prüfen die Sitzung und Netzpolicy nach.
+- **Backups** — Neue Archive erhalten numerische UID/GID. Planrevision, Zeitfenster und Task werden gemeinsam gespeichert. Löschmarker und Restore-Claim schützen dieselbe Archivzeile. Abgebrochene Löschvorgänge lassen sich fortsetzen.
+- **Public-Betrieb** — Freigabe über einen vertrauenswürdigen HTTPS-Zugang. Außerhalb des App-Loopbacks wird bei öffentlicher Freigabe TLS erzwungen. Vor dem Upgrade den Proxy konfigurieren. Alte Archive mit bereits normalisierter UID/GID behalten die im Archiv vorhandenen Werte.
+- **UI** — Rollenbezogene Navigation, getrennte Übersicht/Metriken/Logs/Prozesse, direkte Links, gezieltes Laden von Streams und neu angeordnete Aktionen. Die Navigation bündelt Compose, Backups und Tasks nach Arbeitsbereich.
+- **Ergebnis** — 1.090 Backend-, 347 Frontend- und 67 Skripttests plus 91 Subtests bestanden. Produktionsbuild und Bundle-Gates, Image-Smoke, beide Compose-Konfigurationen und SQLite-Upgrade frisch sowie von 3.1.1 mit Downgrade und erneutem Upgrade bestanden. Isolierter Docker-Stack mit Fail2ban, Netzwerk- und Rollengrenzen, Entzug eines laufenden SSE-Streams, echter Restore mit unveränderter UID/GID, Backup-Slot-Retry und echtem TLS/WSS bestanden. Die Containeransicht wurde in Chromium auf Desktop und Mobilgeräten geprüft.
+- **Image** — Lokal `yachtplus:audit-fixes`, Linux amd64, 482.302.010 Bytes, Image-ID `sha256:d15b0c6f92b668bcf9bb3100097554830e46bb075e9f965ee80d839d075ab176`. Das Image meldet Version 3.1.2.
+- **Aufgeräumt** — Isolierte Stacks und Test-Volumes entfernt. Prüfprotokolle und Browserbilder für die Abnahme erhalten.
+- **Offen** — Remote-CI, Multiarch und PostgreSQL/MySQL wurden in diesem Lauf nicht ausgeführt.
+
 ## [3.1.1] - 2026-10-27 10:43 CET — Run R-029: Automatische versionierte Releases
 
 - Commit: dieser Commit; Ausgangsstand `952803c` (3.1.0).

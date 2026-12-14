@@ -1,6 +1,40 @@
 # AGENTS.md — orientation for coding agents
 
-Current delivery: **3.1.1, run R-029 (2026-10-27)**, based on `952803c`.
+Current candidate: **3.1.5, run R-033 (2026-12-14)**, based on `7c0b28e`.
+Compose preview and save require the Docker Compose v2 CLI even when the daemon
+is offline. Both use the effective project directory and one optional override.
+File locks are supplemented by an effective project lock. The preview token
+covers the merged model. Only the service names and images are projected from
+that model. Docker restore writes the validated data/ subtree at the parent of
+the new mount in a never-started disposable helper and verifies root metadata.
+Use `YACHT_TEST_DOCKER=1 python -m pytest tests/test_docker_review_integration.py`
+from backend with an isolated Docker daemon and a local alpine:3.22 image.
+The opt-in local checks, image build, stack and migration evidence are recorded
+in CHANGELOG.md. Registry inspection accepts optional `include_config=true`
+for public Docker Hub port and volume hints. No mappings are auto-published.
+
+Previous local candidate: **3.1.4, run R-032 (2026-12-12)**, based on `cd52e96`.
+Fresh and upgraded SQLite, PostgreSQL and MySQL schemas passed locally. The
+MySQL template URL index allows up to 768 characters. The migration job now
+checks all three engines. Compose actions resolve one standard override, then
+validate and execute the merged model. Save, delete and actions share the
+project lock. Retention checks the enabled policy revision in the transaction
+that marks each archive for deletion. See CHANGELOG.md for Docker test scope.
+
+Previous local candidate: **3.1.3, run R-031 (2026-12-10)**, based on `8ab8eae`.
+The follow-up adds regression coverage for upgrading existing backup policies.
+PostgreSQL passed the full migration checks. MySQL passed the backup revision
+on a legacy backup table. The full MySQL fresh-schema path fails on unbounded
+VARCHAR columns, starting at `login_attempts.ip_address`.
+
+Previous candidate: **3.1.2, run R-030 (2026-12-10)**, based on `d8ccef1`.
+The P0/P1 audit remediation reserves the Docker control plane, guards protected
+containers and diagnostic access, revalidates SSE sessions, preserves backup
+owners, makes restore/delete admission mutually exclusive and requires trusted
+HTTPS in Public mode. The container workspace groups navigation and actions by
+role. Local results and limits are in the latest changelog entry.
+
+Previous delivery: **3.1.1, run R-029 (2026-10-27)**, based on `952803c`.
 The validated publication job also reserves the canonical version tag and
 creates its GitHub Release after successful image pushes with matching registry
 digests. Version refs and completed releases/images stay unchanged; subsequent
@@ -334,26 +368,26 @@ and granular `perm_start`, `perm_stop`, `perm_restart`, `perm_delete`.
 Superusers bypass `check_permission`.
 
 > **No `perm_read`.** There is intentionally no dedicated read-only
-> permission. Read endpoints that expose container state, configuration, or
-> compose projects are gated behind `perm_start` (the lowest operator
-> permission) because even read access to a container orchestrator leaks
-> env vars, secrets, and runtime state that can be abused for privilege
-> escalation. A future `perm_read` would require its own audit/scope work;
-> until then, treat `perm_start` as the read floor. (FND-103 / S10)
+> permission. `perm_start` remains the read floor where an operator gate
+> applies. Workload summaries and ordinary inspect responses project public
+> metadata. Raw inspect, logs, process arguments, Compose YAML and support
+> bundles require an active administrator session and reject API keys.
 
 ### Where each permission is enforced
 
 | Endpoint family | Gate |
 |---|---|
+| `/api/apps/by-name/{name}/details` | `perm_start` for the public view. Sensitive inspection requires an active administrator session. Use this path for all names, including `stats`, because `/api/apps/stats` is the aggregate stream. |
+| `/api/apps/{name}/update` | `perm_start` and `perm_restart` through the same permission check as queued updates |
 | `/api/apps/actions/{name}/{action}` | `auth_check` + `check_permission("perm_{start,stop,restart,delete}")` based on the action |
-| `/api/apps/{name}/logs`, `/processes` | `auth_check` + `perm_start` — log lines often contain secrets, processes leak cmdlines |
-| `/api/apps/{name}/support` | superuser only — bundles env + inspect output |
+| `/api/apps/{name}/logs`, `/processes` and `/api/containers/{id}/logs` | Active administrator session. Logs can contain secrets and processes expose command arguments. |
+| `/api/apps/{name}/support` and `/api/apps/{name}?include_sensitive=true` | Active administrator session. Diagnose or edit with explicit opt-in to raw inspect. |
 | `/api/compose/{project}/actions/{action}` | `auth_check` + permission mapped via `_ACTION_PERMISSIONS` (same gates as apps router) |
 | `/api/compose/{project}/edit` | Active superuser only; raw YAML can explicitly opt into image compatibility. Path/body project names must match. |
-| `/api/compose/{project}/support` | superuser only |
+| `/api/compose/{project}` raw YAML and `/support` | Active administrator session. API keys cannot fetch raw YAML or bundles. |
 | `/api/templates` POST / DELETE / `/refresh` | superuser only via local `_require_superuser` helper (mutates the shared library + outbound URL fetch) |
 | `/api/containers/{id}/*` lifecycle (start/stop/restart/delete) | `auth_check` + perm + **API keys rejected** (FND-205) — same policy as apps router |
-| `/api/containers/{id}/exec` (WS) | shell-name whitelist → JWT decode → reject `setup_pending` → DB lookup (`is_active`) → `perm_start`. See section 5 below for the WS-specific contract. |
+| `/api/containers/{id}/exec` (WS) | Shell whitelist, current admin session, protected target/network checks. See the WebSocket contract. |
 | `/api/auth/users/{user_id}` DELETE / account edits | active superuser only; serialized guard preserves at least one active admin and refuses self-delete/deactivation/demotion |
 | `/api/settings/email` GET / POST / `/test` | active superuser only; response omits the password and reports `password_configured` |
 | `/api/operations` list/detail | authenticated current account; own account-instance history, or all entries for an active superuser |
@@ -374,8 +408,9 @@ Superusers bypass `check_permission`.
    *before* any auth check, so token-probing attempts get no signal.
 4. Cookie-only JWT (`access_token_cookie`); URL/query and Bearer tokens are
    never accepted. Reject API keys and setup-pending tokens.
-5. Validate JTI revocation, account `av`, active state and `perm_start`
-   (superusers bypass). Record actor/container/shell, without terminal bytes.
+5. Validate JTI revocation, account `av` and active administrator status.
+   Check the resolved target and reserve infrastructure before opening Docker
+   exec. Record actor, container and shell without terminal bytes.
 6. Use aiodocker's `DockerExec.start(detach=False)` stream with byte input
    and bounded resize messages. A periodic guard ends expired/revoked sessions
    and account/permission changes; disconnect cancels the peer task and closes
@@ -403,8 +438,9 @@ typed at sudo prompts, tokens echoed by tools, file contents dumped by
   Public access is a persisted explicit opt-in, not a legacy environment flag.
   Admin GET/PUT `/api/settings/security` reports required/active fail2ban and
   local modification permission. PUT requires an active superuser and local
-  source; public enable also requires confirmation, mandatory protection and
-  fresh readiness. A durable `security.network_access.requested` audit entry
+  source. Enabling public access also requires confirmation, mandatory
+  protection, fresh readiness and verified HTTPS. In public mode all
+  client connections outside the app's loopback require TLS. A durable `security.network_access.requested` audit entry
   precedes mutation. `components/settings/NetworkAccessSecurity.vue` displays
   last-confirmed policy separately from drafts and handles ambiguous failures.
 - `YACHT_ACCESS_POLICY_FILE` defaults to `/config/access-policy.json` (atomic
@@ -452,7 +488,12 @@ typed at sudo prompts, tokens echoed by tools, file contents dumped by
   cap_drop ALL, no-new-privileges, pids 256, bounded/tmp+/run. Host networking and
   devices require explicitly confirmed `image-default`, active-superuser only.
   UI templates cannot select compatibility implicitly; legacy edits require
-  a fresh acknowledgement. Edits require `perm_restart` in addition to create.
+  a fresh acknowledgement. Edits require an administrator session to preserve
+  sensitive configuration. `utils/docker_infrastructure.py` reserves the
+  management network and infrastructure targets across direct and queued
+  work. Compose actions validate the resolved model before executing it.
+  `utils/protected_stream.py` rechecks JWT, account rights and network access
+  during HTTP SSE, including while Docker is idle.
 - Newly saved Compose files acquire explicit per-service restricted defaults.
   Literal `x-yachtplus-security: image-default` is the administrator escape.
   Includes must be inlined; restricted services reject namespace sharing,
@@ -760,7 +801,9 @@ called from an `async def`, it must be isolated (async library or
   page. Self-restarts remain unconfirmed until independently verified.
 - **Policies.** The elected scheduler bridges scans to `get_operation_loop()`
   every minute; never create another loop for shared async DB work. Backups
-  enqueue quickly and run retention in their successful runner. Update plans use
+  atomically commit the current policy revision, due slot, archive record and
+  task. Archive deletion uses a durable marker and shares its row lock with
+  restore claims. New archives preserve numeric UID/GID. Update plans use
   UTC starting weekdays/windows and minimum cadence; saved policies override
   legacy global updates, including exclusions/disabled plans. Check plan revision,
   account and window immediately before pull/up, including after executor waits.
@@ -1324,6 +1367,10 @@ Kurzgedächtnis des Projekts, welcher Run was geändert hat; neueste zuerst; wir
 
 | Run | Datum | Commit | Kernänderung | Tests (Backend/Frontend) |
 |---|---|---|---|---|
+| R-033 | 2026-12-14 | dieser Commit, 3.1.5 | 18 Befunde zu Restore, Containerwechsel, Compose, Aufgaben, Updates und Bedienung | 1140 Backend + 3 Docker, 359 Frontend, 67 Skripttests, Build, SQLite und echter Stack bestanden |
+| R-032 | 2026-12-12 | dieser Commit, 3.1.4 | 17 Befunde zu Containern, Backups, Compose, Datenbanken und UI behoben | 1121/353/67, Build, drei Datenbanken, Docker-Edit, Compose und Schutztest bestanden. Laufzeit-Image wiederverwendet |
+| R-031 | 2026-12-10 | cd52e96, 3.1.3 | Backup-Upgrade nachgeprüft und SQLite-Regression ergänzt | lokal 1091/347, Build, SQLite, PostgreSQL, MySQL-Backup-Revision und Operator-Browser bestanden, MySQL-Neuinstallation mit Legacy-DDL-Fehler |
+| R-030 | 2026-12-10 | dieser Commit, 3.1.2 | Audit YP-01 bis YP-07 und rollenbezogene Container-Ansicht | lokal 1090/347, 67 Skripttests mit 91 Subtests, Build, Image, Docker/Fail2ban, TLS/WSS, Restore, Backup-Slot, Chromium Desktop/Mobil und SQLite bestanden |
 | R-029 | 2026-10-27 | diese Commits; Releasewartung 3.1.1 | Automatische unveränderliche Versionstags/GitHub Releases nach validierter GHCR-Publikation; gleiche Version aktualisiert nur SHA/latest; Unterbrechungs-/Retry-/Draft-Gates | lokal 1068/344 sowie 67 Skripttests; Build/Bundle und frische/wiederholte SQLite-Migration grün; Remote-Nachweise am jeweiligen HEAD in PR #262 |
 | R-028 | 2026-10-27 | dieser Commit; lokale Minor-Lieferung 3.1.0 | Einheitliches UI/A11y, gespeicherte Ansichten, Dashboardzustand, dauerhafte Aufgaben, Compose-Preview, Volume-Backups/Restore, Updatepläne und Audit-Suche; reale Limiter-/Guard-Buildfehler korrigiert | lokal 1068/344 sowie 45 Skripttests; Build/Bundle, frische/bestehende SQLite-Upgrades, Image/Health, Schutzstack, echte Archiv-Wiederherstellung und Desktop/Mobil-Browserflüsse bestanden; Remote-/weitere DB-/Multiarch-Nachweise offen |
 | R-027 | 2026-10-27 | dieser Commit; lokale Patch-Lieferung 3.0.4 | Validierungsantworten und Kontoeingaben, Compose-Symlink-/Env-Fehler, Refresh-/Setup-Zustand, Compose-Details/Löschdialoge und Katalog-Editor-Races korrigiert | lokal 922/244 sowie 44 Skripttests; Build/Bundle und frische SQLite-Migration bestanden; Image-/Browser-/Remote-Prüfungen offen |

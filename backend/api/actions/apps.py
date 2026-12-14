@@ -1,4 +1,4 @@
-from api.utils.container_stats import memory_usage
+from api.utils.container_stats import memory_sample
 from fastapi import HTTPException
 from fastapi.responses import StreamingResponse
 
@@ -32,11 +32,14 @@ import docker
 import aiodocker
 import asyncio
 import aiostream
-from functools import lru_cache
 import logging
+from ipaddress import ip_address
 import aiofiles
 import os
 import hashlib
+from api.utils.docker_infrastructure import (
+    RESERVED_LABELS, assert_workload_network, assert_workload_target, is_self, read_self_id as _read_self_id,
+)
 from api.settings import get_settings
 settings = get_settings()
 
@@ -57,7 +60,7 @@ async def get_running_apps():
                 short_id = attrs.get("Id", "")[:12]
 
                 attrs.update({"name": name, "ports": ports, "short_id": short_id})
-                apps_list.append(attrs)
+                apps_list.append(public_app(attrs))
     except Exception as e:
         logger.error(f"Error fetching running apps: {e}")
         # Retain behavior of returning empty list if docker fails
@@ -82,9 +85,9 @@ async def check_app_update(app_name):
             try:
                 # _check_updates performs network I/O, run in executor
                 from api.utils.container_update import update_image_reference
-                is_updatable = await loop.run_in_executor(None, _check_updates, update_image_reference(config))
-                if is_updatable:
-                    attrs["isUpdatable"] = True
+                attrs["isUpdatable"] = await loop.run_in_executor(
+                    None, _check_updates, update_image_reference(config), attrs.get("Image")
+                )
             except Exception as e:
                 logger.warning(f"Failed to check for updates for {config.get('Image')}: {e}")
 
@@ -92,7 +95,7 @@ async def check_app_update(app_name):
         attrs["short_id"] = attrs.get("Id", "")[:12]
         attrs["ports"] = attrs.get("NetworkSettings", {}).get("Ports", {})
 
-        return attrs
+        return public_app(attrs)
 
 def normalize_ports(summary_ports):
     """
@@ -147,6 +150,38 @@ def _docker_error_detail(exc: aiodocker.exceptions.DockerError) -> str:
     if exc.status == 500 and "cannot" in lower:
         return "Container action could not be completed"
     return "Docker operation failed. Check server logs for details."
+
+
+def public_app(attrs):
+    """Project Docker metadata used by the dashboard and container details."""
+    config = attrs.get("Config") or {}
+    labels = config.get("Labels") or attrs.get("Labels") or {}
+    visible_labels = {
+        key: value for key, value in labels.items()
+        if key in {"com.docker.compose.project", "com.docker.compose.service", "local.yachtplus.infrastructure", "local.yachtplus.update-worker"}
+        or key.startswith("local.yacht.port.")
+    }
+    state = attrs.get("State") or {}
+    if isinstance(state, str):
+        state = {"Status": state}
+    visible_state = {key: state[key] for key in ("Status", "Running", "Paused", "StartedAt", "FinishedAt", "OOMKilled", "ExitCode") if key in state}
+    if isinstance(state.get("Health"), dict):
+        visible_state["Health"] = {"Status": state["Health"].get("Status")}
+    result = {
+        key: attrs[key] for key in
+        ("Id", "Name", "Names", "Image", "ImageID", "Created", "Status", "Ports", "name", "ports", "short_id", "isUpdatable")
+        if key in attrs
+    }
+    networks = (attrs.get("NetworkSettings") or {}).get("Networks") or {}
+    result.update(
+        Config={"Image": config.get("Image") or attrs.get("Image") or "", "Labels": visible_labels},
+        Labels=visible_labels, State=visible_state, Args=[], Mounts=[], HostConfig={},
+        NetworkSettings={"Networks": {
+            name: {key: data.get(key) for key in ("IPAddress", "GlobalIPv6Address", "Gateway", "MacAddress")}
+            for name, data in networks.items()
+        }},
+    )
+    return result
 
 
 async def get_apps():
@@ -206,7 +241,7 @@ async def get_apps():
                     "ports": normalize_ports(raw_ports),
                     "short_id": short_id
                 })
-                apps_list.append(attrs)
+                apps_list.append(public_app(attrs))
 
     except HTTPException:
         raise
@@ -259,6 +294,13 @@ async def get_app_logs(app_name):
             logger.error(f"Error fetching logs for {app_name}: {e}")
             return None
 
+def _addresses_overlap(requested, bound):
+    if not requested or not bound:
+        return True
+    left, right = ip_address(requested), ip_address(bound)
+    return left.version == right.version and (left == right or left.is_unspecified or right.is_unspecified)
+
+
 async def check_container_conflicts(data: DeployForm):
     conflicts = []
     async with aiodocker.Docker(url=get_settings().DOCKER_HOST) as docker:
@@ -278,10 +320,10 @@ async def check_container_conflicts(data: DeployForm):
 
         # Check Ports
         if data.ports:
-            requested_ports = set()
+            requested_ports = {}
             for p in data.ports:
                 if p.hport:
-                    requested_ports.add((str(p.hport), p.proto))
+                    requested_ports.setdefault((str(p.hport), p.proto or "tcp"), set()).add(getattr(p, "host_ip", None))
 
             if requested_ports:
                 existing_containers = await docker.containers.list()
@@ -301,7 +343,8 @@ async def check_container_conflicts(data: DeployForm):
                         if not h_port: continue
                         proto = port_cfg.get('Type')
 
-                        if (h_port, proto) in requested_ports:
+                        addresses = requested_ports.get((h_port, proto), ())
+                        if any(_addresses_overlap(ip, port_cfg.get("IP")) for ip in addresses):
                              conflicts.append({
                                  "type": "port",
                                  "port": h_port,
@@ -457,34 +500,23 @@ def _launch_app_sync(
     with sync_docker_client() as dclient:
         original = None
         if edit is True:
+            if not _id:
+                raise HTTPException(409, "Reload the container before editing.")
             try:
                 original = dclient.containers.get(_id)
             except docker.errors.NotFound:
-                # A genuinely absent original becomes a normal deployment.
-                pass
+                raise HTTPException(409, "The original container no longer exists. Reload before editing.") from None
             except docker.errors.APIError as error:
                 raise HTTPException(status_code=error.status_code or 502, detail="Cannot inspect the original container before editing.") from error
 
         if original is not None:
-            # An in-process edit must never stop its own API, its only Docker
-            # connection, or mandatory protection. These services are changed
-            # through their deployment configuration / dedicated updater.
-            infrastructure = (original.attrs.get("Config", {}).get("Labels") or {}).get("local.yachtplus.infrastructure")
-            self_id = _read_self_id()
-            if infrastructure in ("application", "docker-proxy", "fail2ban") or (self_id and original.id.startswith(self_id)):
-                raise HTTPException(409, "YachtPlus infrastructure cannot be edited as a workload. Use its deployment configuration.")
-            from urllib.parse import urlsplit
-            endpoint_host = urlsplit(getattr(get_settings(), "DOCKER_HOST", None) or "").hostname
-            if endpoint_host:
-                proxy_names = {original.attrs.get("Name", "").lstrip("/").lower()}
-                for endpoint in original.attrs.get("NetworkSettings", {}).get("Networks", {}).values():
-                    proxy_names.update(alias.lower() for alias in (endpoint.get("Aliases") or []) + (endpoint.get("DNSNames") or []) if isinstance(alias, str))
-                    proxy_names.update(value.lower() for value in (endpoint.get("IPAddress"), endpoint.get("GlobalIPv6Address")) if isinstance(value, str) and value)
-                if endpoint_host.lower() in proxy_names:
-                    raise HTTPException(409, "The configured Docker proxy cannot be edited as a workload. Use its deployment configuration.")
+            assert_workload_target(original.attrs, get_settings().DOCKER_HOST, _read_self_id())
 
-        combined_labels = Merge(portlabels, labels)
-        combined_labels = dict(combined_labels or {})
+        for identifier in (network, network_mode):
+            assert_workload_network(dclient, identifier)
+        combined_labels = dict(Merge(portlabels, labels) or {})
+        if RESERVED_LABELS.intersection(combined_labels):
+            raise HTTPException(422, "YachtPlus infrastructure labels are reserved.")
         combined_labels["local.yachtplus.security.profile"] = security_profile
         combined_labels["local.yachtplus.update.image"] = image
         launch_options = {
@@ -542,7 +574,7 @@ class AiodockerCompatWrapper:
         return [logs]
 
 
-async def app_action(app_name, action, background_tasks=None):
+async def app_action(app_name, action, background_tasks=None, *, allow_self_restart=False, refresh=True):
     async with aiodocker.Docker(url=get_settings().DOCKER_HOST) as docker:
         try:
             app = await docker.containers.get(app_name)
@@ -550,18 +582,19 @@ async def app_action(app_name, action, background_tasks=None):
              raise HTTPException(status_code=_safe_http_status(exc), detail=_docker_error_detail(exc))
 
         self_id = await _get_self_id()
-
         c_info = await app.show()
-        c_id = c_info['Id']
-        c_short_id = c_id[:12]
-
-        if self_id and (c_id == self_id or c_short_id in self_id) and action == "restart":
+        c_id = c_info["Id"]
+        if action == "restart" and allow_self_restart and is_self(c_info, self_id):
             if background_tasks:
                  background_tasks.add_task(_restart_by_name, c_id)
             else:
                  asyncio.create_task(_restart_by_name(c_id))
 
-            return await get_apps()
+            return await get_apps() if refresh else None
+
+        assert_workload_target(c_info, get_settings().DOCKER_HOST, self_id)
+        if action in {"start", "restart", "unpause"}:
+            await assert_existing_networks(docker, c_info)
 
         try:
             if action == "start":
@@ -581,7 +614,22 @@ async def app_action(app_name, action, background_tasks=None):
         except aiodocker.exceptions.DockerError as exc:
             raise HTTPException(status_code=_safe_http_status(exc), detail=_docker_error_detail(exc))
 
-    return await get_apps()
+    return await get_apps() if refresh else None
+
+async def assert_existing_networks(client, attrs):
+    from api.utils.docker_infrastructure import attached_networks, BUILTIN_NETWORKS, PROXY_NETWORK_LABEL
+
+    reserved = os.getenv("YACHT_DOCKER_PROXY_NETWORK")
+    for name, endpoint in attached_networks(attrs).items():
+        if name in BUILTIN_NETWORKS:
+            continue
+        if name == reserved:
+            raise HTTPException(403, "The YachtPlus management network is reserved.")
+        network = await client.networks.get(endpoint.get("NetworkID") or name)
+        info = await network.show()
+        if (info.get("Labels") or {}).get(PROXY_NETWORK_LABEL) == "true":
+            raise HTTPException(403, "The YachtPlus management network is reserved.")
+
 
 async def _restart_by_name(container_id, timeout=10):
     # The request's Docker client has closed by the time BackgroundTasks run.
@@ -598,12 +646,12 @@ async def app_update(app_name):
         try:
             old = await docker.containers.get(app_name)
             old_info = await old.show()
-            old_name = old_info["Name"][1:]
+            target_id = old_info["Id"]
         except aiodocker.exceptions.DockerError as exc:
              raise HTTPException(status_code=_safe_http_status(exc), detail=_docker_error_detail(exc))
 
         try:
-            updater = await _start_update_worker(docker, old_name)
+            updater = await _start_update_worker(docker, target_id)
             result = await updater.wait(timeout=600)
             if result.get("StatusCode") != 0:
                 raise HTTPException(502, "Container update failed. The original container is retained for rollback; check updater logs.")
@@ -618,24 +666,6 @@ async def app_update(app_name):
     await asyncio.sleep(1)
     return await get_apps()
 
-@lru_cache(maxsize=1)
-def _read_self_id():
-    # Container ID is immutable for the process lifetime; cache the
-    # /proc/self/cgroup read so we don't hit disk on every self-update call.
-    # Modern cgroup v2 containers often return '0::/' rather than an ID.
-    # Docker's default HOSTNAME is the container's immutable short ID.
-    import re
-    hostname = os.environ.get("HOSTNAME", "")
-    if re.fullmatch(r"[0-9a-f]{12,64}", hostname):
-        return hostname
-    try:
-        with open("/proc/self/cgroup", "r") as f:
-            cgroup_id = f.readline().strip().split("/")[-1]
-            return cgroup_id if re.fullmatch(r"[0-9a-f]{64}", cgroup_id) else None
-    except Exception as e:
-        logger.warning(f"Failed to determine self container ID: {e}")
-        return None
-
 async def _get_self_id():
     return _read_self_id()
 
@@ -648,7 +678,7 @@ async def _update_self(background_tasks):
         try:
             self_container = await docker.containers.get(self_id)
             self_info = await self_container.show()
-            self_name = self_info["Name"][1:]
+            self_name = self_info["Id"]
         except aiodocker.exceptions.DockerError:
              raise HTTPException(status_code=404, detail="Unable to get YachtPlus container ID")
 
@@ -665,7 +695,7 @@ async def _update_self(background_tasks):
     background_tasks.add_task(update_self_in_background, self_name)
     return {"result": "successful"}
 
-async def _start_update_worker(docker, container_name):
+async def _start_update_worker(docker, container_name, *, allow_self=False):
     from api.utils.container_update import proxy_endpoint, validate_update_target
     try:
         endpoint = proxy_endpoint(get_settings().DOCKER_HOST)
@@ -675,11 +705,14 @@ async def _start_update_worker(docker, container_name):
     if not network_name:
         raise HTTPException(409, "Configure YACHT_DOCKER_PROXY_NETWORK before updating containers.")
     target = await docker.containers.get(container_name)
+    target_info = await target.show()
+    self_id = await _get_self_id()
     try:
-        validate_update_target(await target.show(), endpoint)
+        validate_update_target(target_info, endpoint, self_id=self_id, allow_self=allow_self)
     except ValueError as exc:
         raise HTTPException(409, str(exc)) from exc
-    self_id = await _get_self_id()
+    if not allow_self:
+        await assert_existing_networks(docker, target_info)
     if not self_id:
         raise HTTPException(409, "Cannot determine the YachtPlus image for the update worker.")
     own_container = await docker.containers.get(self_id)
@@ -694,7 +727,9 @@ async def _start_update_worker(docker, container_name):
         "Cmd": [],
         "WorkingDir": "/api",
         "Healthcheck": {"Test": ["NONE"]},
-        "Env": [f"DOCKER_HOST={endpoint}", f"YACHT_UPDATE_TARGET={container_name}"],
+        "Env": [f"DOCKER_HOST={endpoint}", f"YACHT_UPDATE_TARGET={target_info['Id']}",
+                f"YACHT_DOCKER_PROXY_NETWORK={network_name}",
+                f"YACHT_UPDATE_SELF_ID={target_info['Id'] if allow_self else ''}"],
         "Labels": {"local.yachtplus.update-worker": "true"},
         "HostConfig": {
             "AutoRemove": False,
@@ -739,7 +774,7 @@ async def update_self_in_background(container_name):
     async with aiodocker.Docker(url=get_settings().DOCKER_HOST) as docker:
         logger.info("**** Updating %s ****", container_name)
         try:
-            await _start_update_worker(docker, container_name)
+            await _start_update_worker(docker, container_name, allow_self=True)
         except Exception as e:
             logger.error(f"Error updating self: {e}")
 
@@ -755,7 +790,7 @@ async def check_self_update():
             from api.utils.container_update import update_image_reference
             tag = update_image_reference(info["Config"])
             loop = asyncio.get_event_loop()
-            return await loop.run_in_executor(None, _check_updates, tag)
+            return await loop.run_in_executor(None, _check_updates, tag, info.get("Image"))
         except Exception as exc:
             raise HTTPException(status_code=400, detail="Docker operation failed. Check server logs for details.")
 
@@ -779,7 +814,8 @@ async def generate_support_bundle(app_name):
         stream,
         media_type="application/x-zip-compressed",
         headers={
-            "Content-Disposition": f"attachment;filename={app_name}_bundle.zip"
+            "Content-Disposition": f"attachment;filename={app_name}_bundle.zip",
+            "Cache-Control": "no-store",
         },
     )
 
@@ -808,7 +844,13 @@ async def _stat_generator(docker, request, app_name):
         info = await container.show()
         if info["State"]["Status"] == "running":
             async for line in container.stats(stream=True):
-                current_stats = await process_app_stats(line, app_name)
+                try:
+                    current_stats = await process_app_stats(line, app_name)
+                except (TypeError, ValueError, AttributeError, OverflowError):
+                    logger.debug("Skipping invalid Docker sample for %s", app_name)
+                    if await request.is_disconnected():
+                        break
+                    continue
                 if prev_stats != current_stats:
                     yield {
                         "event": "update",
@@ -856,14 +898,7 @@ async def process_app_stats(line, app_name):
     cpu_system = 0.0
     cpu_percent = 0.0
 
-    if "memory_stats" in line:
-        mem_current = memory_usage(line.get("memory_stats", {}))
-        mem_total = line["memory_stats"].get("limit", 1)
-        mem_percent = (mem_current / mem_total) * 100.0
-    else:
-        mem_current = None
-        mem_total = None
-        mem_percent = None
+    mem_current, mem_total, mem_percent = memory_sample(line.get("memory_stats"))
 
     try:
         cpu_percent, cpu_system, cpu_total = await calculate_cpu_percent2(
@@ -879,6 +914,6 @@ async def process_app_stats(line, app_name):
         "mem_total": mem_total,
         "cpu_percent": round(cpu_percent, 1),
         "mem_current": mem_current,
-        "mem_percent": round(mem_percent, 1),
+        "mem_percent": round(mem_percent, 1) if mem_percent is not None else None,
     }
     return full_stats

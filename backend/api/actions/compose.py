@@ -5,6 +5,7 @@ import subprocess
 import os
 import yaml
 import pathlib
+import re
 import shutil
 import docker
 import io
@@ -19,7 +20,7 @@ import hmac
 import json
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from api.utils.yaml_loader import load_yaml
+from api.utils.yaml_loader import load_compose_yaml as load_yaml
 
 from api.settings import get_settings
 settings = get_settings()
@@ -55,22 +56,49 @@ def _run_compose_command(command_args, cwd, env_vars):
     filenames = ("compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml")
     if any((directory / name).is_symlink() for name in filenames):
         raise HTTPException(400, "Compose file cannot be a symlink")
-    selected = find_yml_files(str(directory)).get(directory.name)
-    cmd = ["docker", "compose"] + (["-f", selected] if selected else []) + command_args
-    logger.info(f"Executing: {' '.join(cmd)} in {cwd}")
+    selected = find_yml_files(str(directory), project_only=True).get(directory.name)
+    if not selected:
+        raise HTTPException(404, "Compose file not found.")
+    sources = ["-f", selected]
+    override = _override_file(directory)
+    if override:
+        sources.extend(["-f", str(override)])
+    base_command = ["docker", "compose", "--project-directory", str(directory)]
+    logger.info("Executing Compose %s in %s", command_args[0], cwd)
 
     try:
-        result = subprocess.run(
-            cmd,
+        # Validate what Compose will actually use, including interpolation,
+        # project name overrides and external network aliases.
+        rendered = subprocess.run(
+            [*base_command, *sources, "config", "--format", "json"],
             cwd=cwd,
             env=env_vars,
             check=True,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
+            capture_output=True,
             text=True,
-            timeout=600,  # cap long-running compose ops (pull, build)
+            timeout=30,
         )
+        config = json.loads(rendered.stdout)
+        _assert_workload_project(config)
+        if len(command_args) > 1 and not command_args[-1].startswith("-") and command_args[-1] not in config["services"]:
+            raise HTTPException(404, "Service not found in the effective Compose project")
+
+        # Execute the inspected model from stdin. Compose interpolates even a
+        # normalized model, so escape literal dollars in resolved values.
+        with _runtime_lock(directory, config["name"]):
+            result = subprocess.run(
+                [*base_command, "-p", config["name"], "-f", "-", *command_args],
+                input=json.dumps(config).replace("$", "$$"),
+                cwd=cwd,
+                env=env_vars,
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=600,
+            )
         return result.stdout.strip() if result.stdout else (result.stderr.strip() if result.stderr else "No Output")
+    except HTTPException:
+        raise
     except subprocess.CalledProcessError as e:
         logger.error(
             "Command failed in %r (exit %s): stderr=%s",
@@ -91,6 +119,40 @@ def _run_compose_command(command_args, cwd, env_vars):
             detail="An unexpected error occurred while running the compose command.",
         )
 
+def _assert_workload_project(config):
+    from api.utils.docker_client import sync_docker_client
+    from api.utils.docker_infrastructure import (
+        RESERVED_LABELS, assert_workload_network, assert_workload_target, read_self_id,
+    )
+
+    project = config["name"]
+    settings = get_settings()
+    self_id = read_self_id()
+    with sync_docker_client() as client:
+        for network in (config.get("networks") or {}).values():
+            assert_workload_network(client, network.get("name"), creating=True)
+
+        for service in config["services"].values():
+            if RESERVED_LABELS.intersection(service.get("labels") or {}):
+                raise HTTPException(409, "YachtPlus infrastructure labels are reserved.")
+            mode = service.get("network_mode") or ""
+            if not mode.startswith("service:"):
+                assert_workload_network(client, mode, creating=True)
+            build = service.get("build")
+            if isinstance(build, dict):
+                assert_workload_network(client, build.get("network"), creating=True)
+            if service.get("container_name"):
+                try:
+                    container = client.containers.get(service["container_name"])
+                except docker.errors.NotFound:
+                    pass
+                else:
+                    assert_workload_target(container.attrs, settings.DOCKER_HOST, self_id)
+
+        for container in client.containers.list(all=True, filters={"label": f"com.docker.compose.project={project}"}):
+            assert_workload_target(container.attrs, settings.DOCKER_HOST, self_id)
+
+
 # Whitelist of docker-compose subcommands we ever pass through. The router
 # already validates the same set, but enforcing it again here gives us
 # defense in depth for any future internal caller and makes it explicit
@@ -109,7 +171,11 @@ def _compose_action_sync(name, action):
     validate_compose_project_name(name)
     if action not in _ALLOWED_PROJECT_ACTIONS:
         raise HTTPException(status_code=400, detail=f"Invalid compose action: {action!r}")
-    files = find_yml_files(get_settings().COMPOSE_DIR)
+    with _compose_save_lock(name):
+        return _compose_action_locked(name, action)
+
+
+def _compose_action_locked(name, action):
     # We call the sync version of get_compose here
     compose = _get_compose_sync(name)
     env = _compose_environment()
@@ -168,7 +234,11 @@ def _compose_app_action_sync(name, action, app):
     validate_app_name(app)
     if action not in _ALLOWED_APP_ACTIONS:
         raise HTTPException(status_code=400, detail=f"Invalid compose action: {action!r}")
-    files = find_yml_files(get_settings().COMPOSE_DIR)
+    with _compose_save_lock(name):
+        return _compose_app_action_locked(name, action, app)
+
+
+def _compose_app_action_locked(name, action, app):
     compose = _get_compose_sync(name)
     env = _compose_environment()
 
@@ -255,7 +325,7 @@ project.
 def _get_compose_sync(name):
     validate_compose_project_name(name)
     try:
-        files = find_yml_files(str(pathlib.Path(get_settings().COMPOSE_DIR) / name))
+        files = find_yml_files(str(pathlib.Path(get_settings().COMPOSE_DIR) / name), project_only=True)
     except Exception as exc:
         # Re-raise exceptions properly
         if isinstance(exc, HTTPException):
@@ -302,8 +372,18 @@ def _get_compose_sync(name):
     else:
         raise HTTPException(404, "Project " + name + " not found")
 
+def _project_details(name):
+    project = _get_compose_sync(name)
+    try:
+        project["runtime_name"] = _saved_project_name(pathlib.Path(project["path"]).parent, project["content"])
+    except HTTPException:
+        # Keep malformed projects editable, with no guessed container identity.
+        project["runtime_name"] = None
+    return project
+
+
 async def get_compose(name):
-    return await run_in_thread(_get_compose_sync, name)
+    return await run_in_thread(_project_details, name)
 
 # Shared normalization keeps read-only previews identical to atomic saves.
 _COMPOSE_MAX_BYTES = 1 * 1024 * 1024  # 1 MiB — well past any real compose
@@ -350,7 +430,7 @@ def _compose_write_target(name):
     if any((target_dir / name).is_symlink() for name in ("compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml")):
         raise HTTPException(400, "Compose file cannot be a symlink")
 
-    selected = find_yml_files(str(target_dir)).get(name)
+    selected = find_yml_files(str(target_dir), project_only=True).get(name)
     target_file = pathlib.Path(selected) if selected else target_dir / "docker-compose.yml"
     if target_file.is_symlink():
         raise HTTPException(400, "Compose file cannot be a symlink")
@@ -370,11 +450,77 @@ def _compose_source(target_file):
         raise HTTPException(422, "Existing Compose file could not be read as UTF-8") from None
 
 
-def _compose_preview_token(compose, normalized, source_digest):
+def _override_file(directory):
+    files = [directory / name for name in ("compose.override.yaml", "compose.override.yml",
+                                            "docker-compose.override.yaml", "docker-compose.override.yml")]
+    if any(path.is_symlink() for path in files):
+        raise HTTPException(400, "Compose override cannot be a symlink")
+    present = [path for path in files if path.exists()]
+    if len(present) > 1 or (present and not present[0].is_file()):
+        raise HTTPException(409, "Keep a single regular Compose override file in the project.")
+    return present[0].absolute() if present else None
+
+
+def _candidate_model(directory, content):
+    """Render a draft from stdin, resolving relative paths from its real directory."""
+    override = _override_file(directory)
+    args = ["docker", "compose", "--project-directory", str(directory), "-f", "-"]
+    fingerprint = None
+    if override:
+        fingerprint = (override.name, _compose_source(override)[1])
+        args.extend(["-f", str(override)])
+    try:
+        proc = subprocess.run([*args, "config", "--format", "json"], input=content,
+                              cwd=directory if directory.is_dir() else None,
+                              env=_compose_environment(), capture_output=True, text=True,
+                              check=True, timeout=30)
+        model = json.loads(proc.stdout)
+    except subprocess.CalledProcessError as exc:
+        # Never pass arbitrary stderr (paths, secrets, resolved values) to the UI.
+        field = re.search(r"additional properties '([A-Za-z0-9_.-]{1,80})' not allowed", exc.stderr or "")
+        hint = f"Unknown field '{field[1]}'." if field else "Check service fields, overrides and referenced files."
+        raise HTTPException(422, "Invalid Compose configuration. " + hint) from None
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        raise HTTPException(503, "Compose configuration validation unavailable") from None
+    return model, fingerprint
+
+
+def _saved_project_name(directory, content):
+    # Most stacks have no project name override. Avoid starting one CLI per
+    # sibling for that common case. Let Compose handle interpolation and .env.
+    if not (directory / ".env").exists() and not _override_file(directory):
+        document = load_yaml(content)
+        if isinstance(document, dict) and "name" not in document and "include" not in document:
+            return directory.name.lower()
+    return _candidate_model(directory, content)[0]["name"]
+
+
+@contextmanager
+def _runtime_lock(directory, project):
+    """Serialize by effective Docker project, in addition to the file lock."""
+    with _compose_save_lock("runtime:" + project):
+        root = pathlib.Path(get_settings().COMPOSE_DIR).resolve()
+        for other, filename in find_yml_files(root).items():
+            if other == directory.name:
+                continue
+            try:
+                content, _ = _compose_source(pathlib.Path(filename))
+                identity = _saved_project_name(root / other, content)
+            except HTTPException as error:
+                if error.status_code == 503:
+                    raise
+                # A broken file must still be repairable. Reserve its default name.
+                identity = other.lower()
+            if identity == project:
+                raise HTTPException(409, f"Compose project '{project}' also belongs to folder '{other}'. Choose a unique project name.")
+        yield
+
+
+def _compose_preview_token(compose, normalized, source_digest, model, override):
     from api.auth.jwt import get_secret_key
 
     payload = json.dumps(
-        [compose.name, compose.content, normalized, source_digest],
+        [compose.name, compose.content, normalized, source_digest, model, override], sort_keys=True,
         ensure_ascii=True,
         separators=(",", ":"),
     ).encode("utf-8")
@@ -383,7 +529,8 @@ def _compose_preview_token(compose, normalized, source_digest):
 
 def _preview_compose_sync(compose):
     normalized = _normalize_compose_content(compose)
-    _, target_file = _compose_write_target(compose.name)
+    directory, target_file = _compose_write_target(compose.name)
+    model, override = _candidate_model(directory, normalized)
     original, source_digest = _compose_source(target_file)
     submitted_document = load_yaml(compose.content)
     normalized_document = load_yaml(normalized)
@@ -401,6 +548,8 @@ def _preview_compose_sync(compose):
             warnings.append("The existing file is invalid YAML and will be replaced.")
             previous_document = {}
 
+    if override:
+        warnings.append(f"{override[0]} also applies. The diff covers the base file only.")
     submitted_services = submitted_document["services"]
     services = normalized_document["services"]
     shared_settings_changed = isinstance(previous_document, dict) and {
@@ -437,7 +586,9 @@ def _preview_compose_sync(compose):
         "affected_services": affected,
         "security_changes": security_changes,
         "warnings": warnings,
-        "preview_token": _compose_preview_token(compose, normalized, source_digest),
+        "project_name": model["name"],
+        "effective_services": {name: service.get("image") for name, service in model["services"].items()},
+        "preview_token": _compose_preview_token(compose, normalized, source_digest, model, override),
     }
 
 
@@ -447,7 +598,7 @@ async def preview_compose(compose):
 
 @contextmanager
 def _compose_save_lock(name):
-    """Serialize preview validation and replacement across API workers."""
+    """Serialize changes to a project across API workers."""
     resource = str(pathlib.Path(get_settings().COMPOSE_DIR).resolve() / name)
     key = hashlib.sha256(resource.encode("utf-8")).hexdigest()
     path = pathlib.Path(tempfile.gettempdir()) / f"yachtplus-compose-save-{key}.lock"
@@ -464,7 +615,7 @@ def _compose_save_lock(name):
                 import fcntl
                 fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
-            raise HTTPException(409, "Another save is already in progress for this stack.") from None
+            raise HTTPException(409, "Another change is already in progress for this stack.") from None
         yield
     finally:
         os.close(descriptor)
@@ -478,12 +629,18 @@ def _write_compose_sync(compose):
 
 def _write_compose_locked(compose, content):
     target_dir, target_file = _compose_write_target(compose.name)
+    model, override = _candidate_model(target_dir, content)
     preview_token = getattr(compose, "preview_token", None)
     if isinstance(preview_token, str):
         _, source_digest = _compose_source(target_file)
-        expected = _compose_preview_token(compose, content, source_digest)
+        expected = _compose_preview_token(compose, content, source_digest, model, override)
         if not hmac.compare_digest(preview_token, expected):
             raise HTTPException(409, "Compose content or saved file changed. Generate and confirm a new preview.")
+    with _runtime_lock(target_dir, model["name"]):
+        return _replace_compose_file(compose, target_dir, target_file, content)
+
+
+def _replace_compose_file(compose, target_dir, target_file, content):
     target_dir.mkdir(parents=True, exist_ok=True)
     temporary = None
     try:
@@ -509,13 +666,20 @@ Deletes a compose project
 """
 def _delete_compose_sync(project_name):
     validate_compose_project_name(project_name)
+    with _compose_save_lock(project_name):
+        return _delete_compose_locked(project_name)
 
+
+def _delete_compose_locked(project_name):
     base_dir = pathlib.Path(get_settings().COMPOSE_DIR).resolve()
-    target_dir = (base_dir / project_name).resolve()
+    project_dir = base_dir / project_name
+    if project_dir.is_symlink():
+        raise HTTPException(400, "Compose project directory cannot be a symlink")
+    target_dir = project_dir.resolve()
     if not target_dir.is_relative_to(base_dir):
         raise HTTPException(status_code=400, detail="Invalid compose project name.")
 
-    compose_file = find_yml_files(str(target_dir)).get(project_name)
+    compose_file = find_yml_files(str(target_dir), project_only=True).get(project_name)
     if not target_dir.exists():
         raise HTTPException(404, "Project directory not found.")
     if not compose_file:
@@ -536,14 +700,14 @@ async def delete_compose(project_name):
 def _compose_environment():
     # Compose interpolation must not inherit signing keys or server secrets.
     env = {key: os.environ[key] for key in ("PATH", "HOME", "USERPROFILE", "SYSTEMROOT", "TEMP", "TMP", "LANG", "DOCKER_HOST", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH") if key in os.environ}
-    if get_settings().DOCKER_HOST:
-        env["DOCKER_HOST"] = get_settings().DOCKER_HOST
+    if endpoint := getattr(get_settings(), "DOCKER_HOST", None):
+        env["DOCKER_HOST"] = endpoint
     return env
 
 
 def _generate_support_bundle_sync(project_name):
     validate_compose_project_name(project_name)
-    files = find_yml_files(str(pathlib.Path(get_settings().COMPOSE_DIR) / project_name))
+    files = find_yml_files(str(pathlib.Path(get_settings().COMPOSE_DIR) / project_name), project_only=True)
     if project_name in files:
         from api.utils.docker_client import sync_docker_client
         stream = io.BytesIO()
@@ -590,6 +754,7 @@ async def generate_support_bundle(project_name):
             stream,
             media_type="application/x-zip-compressed",
             headers={
-                "Content-Disposition": f"attachment;filename={project_name}_bundle.zip"
+                "Content-Disposition": f"attachment;filename={project_name}_bundle.zip",
+                "Cache-Control": "no-store",
             },
         )

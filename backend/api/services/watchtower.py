@@ -81,16 +81,22 @@ def update_all_projects():
             logger.exception("Automatic updates stopped because project update policies are unavailable")
             return False
 
+    failures = []
     try:
         files = find_yml_files(get_settings().COMPOSE_DIR)
         for project_name in files:
             if not get_settings().COMPOSE_AUTO_UPDATE or not uses_global_policy(project_name):
                 continue
-            _compose_action_sync(project_name, "pull")
-            # A plan or exclusion may be saved while another project's pull
-            # is running. Check again immediately before service recreation.
-            if get_settings().COMPOSE_AUTO_UPDATE and uses_global_policy(project_name):
-                _compose_action_sync(project_name, "up")
+            try:
+                _compose_action_sync(project_name, "pull")
+                # A plan or exclusion may change during the pull.
+                if get_settings().COMPOSE_AUTO_UPDATE and uses_global_policy(project_name):
+                    _compose_action_sync(project_name, "up")
+            except Exception:
+                failures.append(project_name)
+                logger.exception("Automatic update failed for %s", project_name)
+        if failures:
+            raise RuntimeError("Automatic updates failed for: " + ", ".join(failures))
     finally:
         plan_engine.dispose()
 

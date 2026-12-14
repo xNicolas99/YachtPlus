@@ -33,7 +33,7 @@ const renderer = Vue.createRenderer({
   remove,
 });
 
-function mount({ template, appDetails } = {}) {
+function mount({ template, appDetails, query = {} } = {}) {
   const root = { children: [] };
   const render = Vue.compile(source.match(/^<template[^>]*>([\s\S]*)<\/template>/)[1], {
     isCustomElement: tag => tag === 'transition-group',
@@ -59,7 +59,7 @@ function mount({ template, appDetails } = {}) {
   const router = { push: vi.fn().mockResolvedValue() };
   app.config.globalProperties.$router = router;
   app.config.globalProperties.$route = {
-    params: template ? { appId: 7 } : appDetails ? { appName: 'existing' } : {}, query: {},
+    params: template ? { appId: 7 } : appDetails ? { appName: 'existing' } : {}, query,
   };
   app.config.globalProperties.$sanitize = value => value;
   app.config.globalProperties.$store = {
@@ -154,14 +154,14 @@ describe('container deployment form', () => {
     await change(selector, 'image-default');
     await mounted.vm.submitFormData();
     expect(axios.post).not.toHaveBeenCalled();
-    await change(mounted.nodes('VCheckbox')[0], true);
+    await change(mounted.nodes('VCheckbox').find(node => node.props['data-testid'] === 'confirm-image-default'), true);
     expect(mounted.vm.workloadSecurityValid).toBe(true);
     await change(selector, 'restricted');
     await change(selector, 'image-default');
     expect(mounted.vm.form.confirm_image_default).toBe(false);
     await mounted.vm.submitFormData();
     expect(axios.post).not.toHaveBeenCalled();
-    await change(mounted.nodes('VCheckbox')[0], true);
+    await change(mounted.nodes('VCheckbox').find(node => node.props['data-testid'] === 'confirm-image-default'), true);
     await mounted.vm.submitFormData();
     expect(axios.post).toHaveBeenCalledWith('/operations/deploy', expect.objectContaining({
       security_profile: 'image-default', confirm_image_default: true,
@@ -241,7 +241,7 @@ describe('container deployment form', () => {
     const mounted = mount({ template });
     await settle();
     await change(mounted.nodes('VSelect').find(node => node.props.label === 'Security Profile'), 'image-default');
-    await change(mounted.nodes('VCheckbox')[0], true);
+    await change(mounted.nodes('VCheckbox').find(node => node.props['data-testid'] === 'confirm-image-default'), true);
     expect(mounted.warnings).toEqual([]);
     expect(mounted.field('ports[1].proto').props.modelValue).toBe('udp');
     expect(mounted.field('env[0].name').props.modelValue).toBe('TZ');
@@ -314,12 +314,21 @@ describe('container deployment form', () => {
       HostConfig: {
         RestartPolicy: { Name: 'always' }, NetworkMode: 'bridge',
         Devices: [{ PathOnHost: '/dev/input', PathInContainer: '/dev/device' }],
-        Sysctls: { 'net.ipv4.ip_forward': '1' }, CapAdd: [], NanoCpus: 0, Memory: 0,
+        Sysctls: { 'net.ipv4.ip_forward': '1' }, CapAdd: [], NanoCpus: 500000000, Memory: 1536 * 1024 ** 2,
+        PortBindings: { '80/tcp': [
+          { HostIp: '127.0.0.1', HostPort: '8080' }, { HostIp: '::1', HostPort: '8080' },
+        ], '53/udp': [{ HostIp: '', HostPort: '' }] },
       },
-      NetworkSettings: { Networks: { bridge: {} } }, Mounts: [], ports: {},
+      NetworkSettings: { Networks: { bridge: {} } }, Mounts: [
+        { Type: 'volume', Name: 'db', Source: '/var/lib/docker/volumes/db/_data', Destination: '/db', RW: false },
+        { Type: 'bind', Source: '/config/data', Destination: '/data', RW: false },
+      ], ports: {},
     } });
     await settle();
 
+    expect(mounted.vm.preservedVolumes[0].Name).toBe('db');
+    expect(mounted.vm.transform_mem_limit(1073741825)).toBe('1073741825b');
+    expect(mounted.vm.transform_mem_limit(2 ** 40)).toBe('1024g');
     expect(mounted.field('command[0]').props.modelValue).toBe('daemon');
     expect(mounted.field('devices[0].host').props.modelValue).toBe('/dev/input');
     expect(mounted.field('sysctls[0].name').props.modelValue).toBe('net.ipv4.ip_forward');
@@ -328,14 +337,30 @@ describe('container deployment form', () => {
     expect(mounted.vm.form.confirm_image_default).toBe(false);
     await mounted.vm.submitFormData();
     expect(axios.post).not.toHaveBeenCalled();
-    await change(mounted.nodes('VCheckbox')[0], true);
+    await change(mounted.nodes('VCheckbox').find(node => node.props['data-testid'] === 'confirm-image-default'), true);
     await change(mounted.field('command[0]'), 'worker');
     await mounted.vm.submitFormData();
     expect(axios.post).toHaveBeenCalledWith('/operations/deploy', expect.objectContaining({
-      edit: true, id: 'abc', command: ['worker'],
+      edit: true, id: 'abc', command: ['worker'], cpus: 0.5, mem_limit: '1536m',
+      ports: [
+        { cport: '80', proto: 'tcp', hport: '8080', host_ip: '127.0.0.1', label: '' },
+        { cport: '80', proto: 'tcp', hport: '8080', host_ip: '::1', label: '' },
+        { cport: '53', proto: 'udp', hport: '', host_ip: null, label: '' },
+      ],
+      volumes: [{ bind: '/config/data', container: '/data', read_only: true }],
       env: [{ label: 'TOKEN', name: 'TOKEN', default: 'a=b' }],
       devices: [{ host: '/dev/input', container: '/dev/device' }],
       sysctls: [{ name: 'net.ipv4.ip_forward', value: '1' }],
     }), { timeout: 15000 });
   });
+});
+
+
+it('shows image hints without publishing ports or creating invalid bind mounts', async () => {
+  axios.get.mockResolvedValueOnce({ data: { description: 'web', ExposedPorts: { '80/tcp': {} }, Volumes: { '/data': {} } } });
+  const { vm } = mount({ query: { image: 'nginx:alpine' } });
+  await settle();
+  expect(vm.registryHints).toMatchObject({ description: 'web', ports: ['80/tcp'], volumes: ['/data'] });
+  expect(vm.form.ports).toEqual([]);
+  expect(vm.form.volumes).toEqual([]);
 });

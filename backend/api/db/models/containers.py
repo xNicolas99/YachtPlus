@@ -33,7 +33,9 @@ class Template(Base):
 
     # rename to title
     title = Column(String(255), nullable=False, unique=True, index=True)
-    url = Column(Text, nullable=False, unique=True, index=False)
+    # InnoDB allows 3072 bytes per index, including up to four bytes per character.
+    url = Column(Text().with_variant(String(768, collation="utf8mb4_bin"), "mysql"),
+                 nullable=False, unique=True)
 
     items = relationship(
         "TemplateItem", backref="template", cascade="all, delete-orphan"

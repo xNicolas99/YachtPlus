@@ -272,7 +272,7 @@ def test_operation_descriptors_are_strictly_allowlisted(kind, resource, action):
 async def test_retry_checks_current_permission_and_refuses_unknown_runner(setup):
     now = datetime.now(timezone.utc)
     for kind in ("container.action", "volume.backup"):
-        setup.db.add(Operation(id=kind, kind=kind, resource="web", action="remove",
+        setup.db.add(Operation(id=kind, kind=kind, resource="web", action="stop",
                                actor="alice", actor_id=setup.alice.id, actor_instance=setup.alice.account_instance, status="failed",
                                retry_supported=True,
                                worker_id="old", heartbeat_at=now))
@@ -378,7 +378,9 @@ async def test_self_restart_handoff_never_claims_verified_completion(setup, monk
     from api.actions import apps
     restart = AsyncMock()
 
-    async def action(name, verb, background_tasks):
+    async def action(name, verb, background_tasks, *, allow_self_restart, refresh):
+        assert not refresh
+        assert allow_self_restart
         background_tasks.add_task(restart)
 
     monkeypatch.setattr(apps, "app_action", action)
@@ -399,3 +401,39 @@ async def test_atomic_link_hook_rolls_back_a_failed_submission(setup):
         await operations.submit_operation(setup.db, kind="container.action", resource="web", action="start",
                                            actor=setup.alice, before_commit=invalid_link)
     assert not (await setup.db.execute(select(Operation))).scalars().all()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind,action", [("container.action", "remove"), ("compose.action", "delete"),
+                                         ("compose.action", "down"), ("compose.action", "rm")])
+async def test_old_destructive_task_is_not_replayed_by_name(setup, kind, action):
+    previous = Operation(id="stale", kind=kind, resource="demo", action=action,
+                         actor="admin", actor_id=setup.admin.id, actor_instance=setup.admin.account_instance,
+                         status="interrupted", retry_supported=True, worker_id="old",
+                         heartbeat_at=datetime.now(timezone.utc))
+    setup.db.add(previous)
+    await setup.db.commit()
+    assert not operations.public_operation(previous)["retryable"]
+    with pytest.raises(HTTPException) as exc:
+        await router.retry_operation(None, previous.id, setup.db, Auth("admin"))
+    assert exc.value.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_worker_success_does_not_depend_on_inventory_refresh(setup, monkeypatch):
+    from api.actions import apps
+    from unittest.mock import MagicMock
+    docker = MagicMock()
+    cli = docker.return_value.__aenter__.return_value
+    target = AsyncMock()
+    target.show.return_value = {"Id": "a" * 64, "Name": "/demo", "Config": {"Labels": {}}}
+    cli.containers.get = AsyncMock(return_value=target)
+    monkeypatch.setattr(apps.aiodocker, "Docker", docker)
+    monkeypatch.setattr(apps, "_get_self_id", AsyncMock(return_value=None))
+    monkeypatch.setattr(apps, "get_apps", AsyncMock(side_effect=HTTPException(503, "unavailable")))
+    job = await operations.submit_operation(setup.db, kind="container.action", resource="demo",
+                                            action="remove", actor=setup.admin)
+    await operations.wait_for_operation(job.id)
+    assert (await _status(setup.factory, job.id)).status == "succeeded"
+    target.delete.assert_awaited_once_with(force=True)
+    apps.get_apps.assert_not_awaited()

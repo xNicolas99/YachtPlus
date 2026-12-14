@@ -9,16 +9,15 @@ from pathlib import Path
 def validate_app_name(name):
     """
     Validates that the app name is safe to use in subprocess commands.
-    Only allows alphanumeric characters, underscores, and hyphens.
+    Allows alphanumeric characters, dots, underscores and hyphens.
     """
     if not name:
         raise HTTPException(status_code=400, detail="App name cannot be empty.")
 
-    # Strictly allow only a-z, A-Z, 0-9, _, - and must start with alphanumeric
-    if not re.match(r"^[a-zA-Z0-9][a-zA-Z0-9_-]*$", name):
+    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*", name):
         raise HTTPException(
             status_code=400,
-            detail="Invalid app name. Only alphanumeric characters, underscores, and hyphens are allowed, and must not start with a hyphen or underscore."
+            detail="Invalid service name. Use letters, digits, dots, underscores or hyphens, starting with a letter or digit."
         )
 
     return name
@@ -45,9 +44,9 @@ def validate_compose_project_name(name):
     return name
 
 
-def find_yml_files(path):
+def find_yml_files(path, *, project_only=False):
     """
-    find docker-compose.yml files in path
+    List direct child projects, or select the file of one explicit project.
     (B23: sync os.walk — must be called via run_in_thread/to_thread from
     async contexts, see the wrappers in actions/compose.py)
     """
@@ -55,8 +54,13 @@ def find_yml_files(path):
     base = Path(path)
     if not base.is_dir() or base.is_symlink():
         return matches
-    directories = [base] + sorted((p for p in base.iterdir() if p.is_dir() and not p.is_symlink()), key=lambda p: p.name)
+    directories = [base] if project_only else sorted((p for p in base.iterdir() if p.is_dir() and not p.is_symlink()), key=lambda p: p.name)
     for directory in directories:
+        if not project_only:
+            try:
+                validate_compose_project_name(directory.name)
+            except HTTPException:
+                continue
         for filename in ("compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml"):
             file = directory / filename
             if file.is_file() and not file.is_symlink():
