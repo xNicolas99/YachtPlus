@@ -320,9 +320,7 @@ async def get_all_stats():
 
                 # Calculate CPU
                 cpu_percent = 0.0
-                mem_percent = 0.0
-                mem_current = 0
-                mem_limit = 0
+                mem_current = mem_limit = mem_percent = None
 
                 try:
                     cpu_stats = stats.get("cpu_stats", {})
@@ -354,11 +352,7 @@ async def get_all_stats():
                     logger.debug("CPU stats parse skipped: %s", exc)
 
                 try:
-                    mem_stats = stats.get("memory_stats", {})
-                    mem_current = memory_usage(mem_stats)
-                    mem_limit = mem_stats.get("limit", 0)
-                    if mem_limit > 0:
-                        mem_percent = (mem_current / mem_limit) * 100.0
+                    mem_current, mem_limit, mem_percent = memory_sample(stats.get("memory_stats"))
                 except (KeyError, TypeError, ValueError, ZeroDivisionError) as exc:
                     logger.debug("Memory stats parse skipped: %s", exc)
 
@@ -369,9 +363,9 @@ async def get_all_stats():
                     "name": name,
                     "id": container.id,
                     "cpu_percent": round(cpu_percent, 2),
-                    "memory_percent": round(mem_percent, 2),
-                    "memory_usage_mb": round(mem_current / 1024 / 1024, 2),
-                    "memory_limit_mb": round(mem_limit / 1024 / 1024, 2),
+                    "memory_percent": round(mem_percent, 2) if mem_percent is not None else None,
+                    "memory_usage_mb": round(mem_current / 1024 / 1024, 2) if mem_current is not None else None,
+                    "memory_limit_mb": round(mem_limit / 1024 / 1024, 2) if mem_limit is not None else None,
                     "status": "running"
                 }
             except Exception as e:
@@ -387,14 +381,18 @@ async def get_all_stats():
             if res and isinstance(res, dict):
                 valid_results[res['name']] = res
 
+        if containers and not valid_results:
+            raise HTTPException(503, "Container statistics unavailable")
         # Update cache
         stats_cache['data'] = valid_results
         stats_cache['timestamp'] = now
 
         return valid_results
 
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"Global stats error: {e}")
-        return {}
+        raise HTTPException(503, "Container statistics unavailable") from None
     finally:
         await docker.close()

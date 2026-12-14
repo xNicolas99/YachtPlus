@@ -176,11 +176,12 @@ def test_original_lookup_failure_never_becomes_new_deployment(daemon, failure):
     daemon.old.stop.assert_not_called()
 
 
-def test_not_found_original_becomes_normal_new_deployment(daemon):
+def test_stale_edit_never_deploys_without_the_original_volumes(daemon):
     daemon.client.containers.get.side_effect = docker.errors.NotFound("missing original")
-    result = launch(daemon)
-    assert result.container is daemon.new
-    daemon.client.containers.run.assert_called_once()
+    with pytest.raises(HTTPException) as exc:
+        launch(daemon)
+    assert exc.value.status_code == 409
+    daemon.client.containers.run.assert_not_called()
     daemon.client.containers.create.assert_not_called()
     daemon.old.stop.assert_not_called()
 
@@ -206,7 +207,7 @@ def test_explicit_replacement_volume_mapping_is_respected(daemon):
 
 def test_stopped_original_stays_stopped_on_rollback(daemon):
     daemon.old.attrs["State"]["Running"] = False
-    daemon.wait.side_effect = RuntimeError("unhealthy")
+    daemon.client.containers.create.side_effect = RuntimeError("create failed")
     with pytest.raises(HTTPException):
         launch(daemon)
     daemon.old.stop.assert_not_called()
@@ -299,7 +300,7 @@ def test_requested_source_at_new_target_is_not_overwritten(daemon):
     assert options["mounts"][0]["Target"] == "/data"
 
 
-def test_missing_original_deploy_error_does_not_delete_unrelated_container(daemon):
+def test_new_deploy_error_does_not_delete_unrelated_container(daemon):
     unrelated = MagicMock(id="c" * 64, attrs={"Config": {"Labels": {}}})
 
     def lookup(identifier):
@@ -311,11 +312,11 @@ def test_missing_original_deploy_error_does_not_delete_unrelated_container(daemo
     daemon.client.containers.get.side_effect = lookup
     daemon.client.containers.run.side_effect = docker.errors.APIError("start failed", response=response)
     with pytest.raises(HTTPException):
-        launch(daemon)
+        launch(daemon, edit=False, _id=None)
     unrelated.remove.assert_not_called()
 
 
-def test_missing_original_deploy_error_cleans_only_its_created_container(daemon):
+def test_new_deploy_error_cleans_only_its_created_container(daemon):
     response = SimpleNamespace(status_code=500, reason="Internal server error")
 
     def lookup(identifier):
@@ -330,7 +331,7 @@ def test_missing_original_deploy_error_cleans_only_its_created_container(daemon)
     daemon.client.containers.get.side_effect = lookup
     daemon.client.containers.run.side_effect = run_error
     with pytest.raises(HTTPException):
-        launch(daemon)
+        launch(daemon, edit=False, _id=None)
     daemon.new.remove.assert_called_once_with(force=True, v=False)
 
 
@@ -374,3 +375,26 @@ def test_configured_docker_proxy_guard_protects_legacy_unlabelled_proxy(daemon, 
     assert error.value.status_code == 409
     daemon.old.stop.assert_not_called()
     daemon.client.containers.create.assert_not_called()
+
+
+def test_stopped_edit_preserves_hidden_settings_without_starting(daemon):
+    daemon.old.attrs["State"]["Running"] = False
+    daemon.old.attrs["Config"].update(Entrypoint=["/usr/bin/env"], WorkingDir="/demo")
+    daemon.old.attrs["HostConfig"].update(ExtraHosts=["example.invalid:192.0.2.1"],
+        RestartPolicy={"Name": "on-failure", "MaximumRetryCount": 3})
+    launch(daemon, restart_policy={"name": "on-failure"})
+    options = daemon.client.containers.create.call_args.kwargs
+    assert options["entrypoint"] == ["/usr/bin/env"] and options["working_dir"] == "/demo"
+    assert options["extra_hosts"] == ["example.invalid:192.0.2.1"]
+    assert options["restart_policy"]["MaximumRetryCount"] == 3
+    daemon.new.start.assert_not_called()
+    daemon.wait.assert_not_called()
+    daemon.old.stop.assert_not_called()
+
+
+def test_paused_edit_fails_before_interruption(daemon):
+    daemon.old.attrs["State"]["Paused"] = True
+    with pytest.raises(HTTPException) as error:
+        launch(daemon)
+    assert error.value.status_code == 409
+    daemon.old.stop.assert_not_called()

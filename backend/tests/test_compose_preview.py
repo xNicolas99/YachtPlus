@@ -239,3 +239,85 @@ def test_multiple_compose_overrides_fail_before_down(project_root, monkeypatch):
         actions._run_compose_command(["down"], project_root, {})
     assert error.value.status_code == 409
     run.assert_not_called()
+
+
+def test_compose_cli_values_survive_preview_and_save(project_root):
+    form = ComposeWrite(name="example", content=CONTENT + """    environment:
+      MODE: off
+      COLOR: yes
+      WINDOW: 12:30
+      QUOTED: 'true'
+""")
+    before, _ = actions._candidate_model(project_root / form.name, form.content)
+    preview = actions._preview_compose_sync(form)
+    saved = actions._write_compose_sync(form.model_copy(update={"preview_token": preview["preview_token"]}))
+    after, _ = actions._candidate_model(project_root / form.name, saved["content"])
+    assert before["services"]["web"]["environment"] == after["services"]["web"]["environment"] == {
+        "COLOR": "yes", "MODE": "off", "WINDOW": "12:30", "QUOTED": "true"
+    }
+
+
+@pytest.mark.parametrize("extra", ["    restrat: always\n", "    environment:\n      MODE: alpha\n      MODE: beta\n"])
+def test_invalid_compose_keeps_existing_file(project_root, extra):
+    directory = project_root / "example"
+    directory.mkdir()
+    target = directory / "compose.yaml"
+    target.write_text(CONTENT)
+    form = ComposeWrite(name="example", content=CONTENT + extra)
+    for check in (actions._preview_compose_sync, actions._write_compose_sync):
+        with pytest.raises(HTTPException) as exc:
+            check(form)
+        assert exc.value.status_code == 422
+        assert target.read_text() == CONTENT
+
+
+def test_override_and_resolved_inputs_bind_confirmation(project_root):
+    directory = project_root / "example"
+    directory.mkdir()
+    form = ComposeWrite(name="example", content=CONTENT)
+    first = actions._preview_compose_sync(form)
+    override = directory / "compose.override.yaml"
+    override.write_text("services:\n  web:\n    image: nginx:alpine\n  cache:\n    image: redis:7\n")
+    second = actions._preview_compose_sync(form)
+    assert second["effective_services"] == {"web": "nginx:alpine", "cache": "redis:7"}
+    assert second["warnings"] and second["preview_token"] != first["preview_token"]
+    override.write_text(override.read_text() + "# a new revision\n")
+    for preview in (first, second):
+        with pytest.raises(HTTPException) as exc:
+            actions._write_compose_sync(form.model_copy(update={"preview_token": preview["preview_token"]}))
+        assert exc.value.status_code == 409
+    assert not (directory / "docker-compose.yml").exists()
+
+
+def test_runtime_collision_prevents_save_and_down(project_root, monkeypatch):
+    text = "name: shared\n" + CONTENT
+    actions._write_compose_sync(ComposeWrite(name="dev", content=text))
+    with pytest.raises(HTTPException) as exc:
+        actions._write_compose_sync(ComposeWrite(name="prod", content=text))
+    assert exc.value.status_code == 409
+    assert not (project_root / "prod").exists()
+    (project_root / "prod").mkdir()
+    (project_root / "prod/compose.yaml").write_text(text)
+    monkeypatch.setattr(actions, "_assert_workload_project", MagicMock())
+    original = actions.subprocess.run
+
+    def only_config(cmd, **kwargs):
+        assert "config" in cmd
+        return original(cmd, **kwargs)
+
+    monkeypatch.setattr(actions.subprocess, "run", only_config)
+    with pytest.raises(HTTPException) as exc:
+        actions._run_compose_command(["down"], project_root / "prod", actions._compose_environment())
+    assert exc.value.status_code == 409
+    assert actions._project_details("prod")["runtime_name"] == "shared"
+
+
+def test_dotted_service_names_pass_to_compose(project_root, monkeypatch):
+    actions.validate_app_name("api.v2")
+    with pytest.raises(HTTPException):
+        actions.validate_app_name("-invalid")
+    (project_root / "compose.yaml").write_text(CONTENT)
+    monkeypatch.setattr(actions, "_assert_workload_project", MagicMock())
+    with pytest.raises(HTTPException) as error:
+        actions._run_compose_command(["start", "unknown"], project_root, actions._compose_environment())
+    assert error.value.status_code == 404

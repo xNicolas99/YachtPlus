@@ -55,20 +55,27 @@ but queued work still rechecks current credentials and permissions. Deployment
 payloads and secret values are not stored in task records. Generic Retry is only
 available for allowlisted operations whose inputs can be reconstructed safely;
 custom scheduled/backup/deployment runners require their original workflow.
+For remove, delete, kill, down or rm, check the current resource before starting
+a fresh action. A reused name could identify an entirely different workload.
 
 ## Preview Compose changes
 
 Open a stack editor, modify the YAML, then choose **Preview changes**. The server
-validates bounded YAML without modifying any project file. The preview shows:
+validates bounded YAML and runs `docker compose config` on the proposed file.
+Duplicate keys and invalid Compose options prevent saving. The preview shows
 
-- affected services;
+- the resolved Docker project name and the services and images after overrides,
+- affected services in the base file,
 - the normalized result, including automatically added restricted defaults;
 - a comparison against the saved Compose file;
 - a downloadable complete diff when the visible preview is truncated.
 
 Review and acknowledge the current preview before saving. Editing the name or
-content invalidates that acknowledgement. If another save changes the source
-file, saving an older preview returns 409 and requires a new preview. Writes are
+content invalidates that acknowledgement. If the source, selected override or
+resolved model changes, an older confirmation is rejected. Preview again.
+Each project folder needs a unique effective Compose name. Resolve any
+collision before managing those stacks. Changing the name can create a
+separate stack, so verify the existing containers and volume names first. Writes are
 serialized across API processes. Navigating away or closing the browser warns
 about unsaved edits; draft YAML remains in memory rather than browser storage.
 
@@ -105,7 +112,11 @@ separately on its schedule.
 The restore wizard verifies the checksum and contents, requires a **new** volume
 name, and asks for confirmation. An existing destination is refused, including
 concurrent creation detected through transaction labels. New archives retain
-numeric UID/GID and strip setuid/setgid bits. Archives made by older releases
+numeric UID/GID and strip setuid/setgid bits. Docker requires the parent
+directory of the volume mount to be writable to restore its root metadata.
+Only the never-started restore helper has a writable container filesystem.
+The archive is confined to the new data mount. Success requires matching
+owner, group and permissions on its root. Archives made by older releases
 may already contain ownership normalized to 1000:1000, and a restore cannot
 recover owners that were absent from the archive. Verify the restored volume
 with the application before switching to it.

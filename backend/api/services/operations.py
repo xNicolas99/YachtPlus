@@ -68,13 +68,21 @@ def _loop_lock():
     return _submit_locks.setdefault(loop, asyncio.Lock())
 
 
+def _can_retry(kind, action):
+    # Old records only store a display name. It can identify a different
+    # workload by the time an interrupted task is retried.
+    return kind in BUILTIN_KINDS and action not in {"remove", "delete", "kill", "down", "rm"}
+
+
 def public_operation(operation):
     """Explicit allowlist: account versions, payloads and daemon output stay private."""
     result = {
         key: getattr(operation, key)
         for key in ("id", "kind", "resource", "action", "actor", "status", "phase",
                     "error", "created_at", "started_at", "finished_at")
-    } | {"retryable": bool(operation.retry_supported) and operation.kind in BUILTIN_KINDS and operation.status in {"failed", "interrupted"}}
+    } | {"retryable": bool(operation.retry_supported)
+          and _can_retry(operation.kind, operation.action)
+          and operation.status in {"failed", "interrupted"}}
     for key in ("created_at", "started_at", "finished_at"):
         if result[key] is not None and result[key].tzinfo is None:
             # SQLite strips timezone metadata from UTC DateTime values.
@@ -171,9 +179,9 @@ async def _builtin_runner(operation, report):
         else:
             handoff = BackgroundTasks()
             if operation.action == "restart" and actor.is_superuser:
-                await apps.app_action(operation.resource, operation.action, handoff, allow_self_restart=True)
+                await apps.app_action(operation.resource, operation.action, handoff, allow_self_restart=True, refresh=False)
             else:
-                await apps.app_action(operation.resource, operation.action, handoff)
+                await apps.app_action(operation.resource, operation.action, handoff, refresh=False)
             if handoff.tasks:
                 await report("Restart requested; reconnect to verify")
                 await handoff()
@@ -269,7 +277,7 @@ async def submit_operation(db, *, kind, resource, actor, action=None, runner=Non
         operation = Operation(kind=kind, resource=resource, action=action, actor=actor.username,
                               actor_id=actor.id, auth_version=actor.auth_version,
                               actor_instance=actor.account_instance or ("development" if actor.id == 0 else ""),
-                              retry_supported=runner is None,
+                              retry_supported=runner is None and _can_retry(kind, action),
                               worker_id=_worker_id, heartbeat_at=_utcnow(),
                               status="queued", phase="Waiting for a worker")
         try:

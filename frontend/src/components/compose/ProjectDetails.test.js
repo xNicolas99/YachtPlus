@@ -179,3 +179,17 @@ describe.each([false, true])("Compose deletion (list=%s)", list => {
     expect(mounted.vm.deleting).toBe(false);
   });
 });
+
+
+it("uses Compose labels for status regardless of name, order or replica count", () => {
+  const { vm, store } = mount({ projects: [{ name: "demo", runtime_name: "shared", services: { web: {} } }] });
+  const app = (name, status, project) => ({ name, State: { Status: status }, Config: { Labels: {
+    "com.docker.compose.service": "web", "com.docker.compose.project": project
+  } } });
+  store.state.apps.apps = [app("web", "running", "other"), app("custom", "exited", "shared")];
+  expect(vm.getStatus("web")).toBe("exited");
+  store.state.apps.apps.reverse();
+  expect(vm.getStatus("web")).toBe("exited");
+  store.state.apps.apps.push(app("shared-web-2", "running", "shared"));
+  expect(vm.getStatus("web")).toBe("1/2 running");
+});

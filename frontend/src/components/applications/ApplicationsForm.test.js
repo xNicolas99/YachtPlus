@@ -33,7 +33,7 @@ const renderer = Vue.createRenderer({
   remove,
 });
 
-function mount({ template, appDetails } = {}) {
+function mount({ template, appDetails, query = {} } = {}) {
   const root = { children: [] };
   const render = Vue.compile(source.match(/^<template[^>]*>([\s\S]*)<\/template>/)[1], {
     isCustomElement: tag => tag === 'transition-group',
@@ -59,7 +59,7 @@ function mount({ template, appDetails } = {}) {
   const router = { push: vi.fn().mockResolvedValue() };
   app.config.globalProperties.$router = router;
   app.config.globalProperties.$route = {
-    params: template ? { appId: 7 } : appDetails ? { appName: 'existing' } : {}, query: {},
+    params: template ? { appId: 7 } : appDetails ? { appName: 'existing' } : {}, query,
   };
   app.config.globalProperties.$sanitize = value => value;
   app.config.globalProperties.$store = {
@@ -353,4 +353,14 @@ describe('container deployment form', () => {
       sysctls: [{ name: 'net.ipv4.ip_forward', value: '1' }],
     }), { timeout: 15000 });
   });
+});
+
+
+it('shows image hints without publishing ports or creating invalid bind mounts', async () => {
+  axios.get.mockResolvedValueOnce({ data: { description: 'web', ExposedPorts: { '80/tcp': {} }, Volumes: { '/data': {} } } });
+  const { vm } = mount({ query: { image: 'nginx:alpine' } });
+  await settle();
+  expect(vm.registryHints).toMatchObject({ description: 'web', ports: ['80/tcp'], volumes: ['/data'] });
+  expect(vm.form.ports).toEqual([]);
+  expect(vm.form.volumes).toEqual([]);
 });

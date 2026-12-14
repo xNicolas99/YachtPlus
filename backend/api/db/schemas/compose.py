@@ -35,4 +35,6 @@ class ComposePreview(BaseModel):
     affected_services: list[ComposeServiceChange]
     security_changes: list[ComposeSecurityChange]
     warnings: list[str]
+    project_name: str
+    effective_services: dict[str, Optional[str]]
     preview_token: str

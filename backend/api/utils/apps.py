@@ -400,56 +400,33 @@ def get_update_ports(ports):
         return None
 
 
-def _check_updates(tag):
-    if tag:
-        from api.utils.docker_client import sync_docker_client
-        with sync_docker_client() as dclient:
-            try:
-                current = dclient.images.get(tag)
-            except APIError as err:
-                if err.status_code == 404:
-                    return False
-                else:
-                    raise HTTPException(
-                        status_code=err.response.status_code,
-                        detail="Docker registry operation failed. Check server logs for details.",
-                    )
-            try:
-                new = dclient.images.get_registry_data(tag)
-            except APIError:
-                return False
+def _repository_key(name):
+    for prefix in ("docker.io/", "index.docker.io/", "registry-1.docker.io/"):
+        if name.startswith(prefix):
+            name = name[len(prefix):]
+            break
+    return name if "/" in name else "library/" + name
 
-            # Helper function to extract digest hash from a RepoDigest string
-            # Format is usually: repo@sha256:<hash>
-            def extract_hash(digest_str):
-                if "@" in digest_str:
-                    return digest_str.split("@")[-1]
-                return digest_str
 
-            registry_digest = new.attrs["Descriptor"]["digest"]
-
-            # Safely get RepoDigests, defaulting to empty list if missing
-            repo_digests = current.attrs.get("RepoDigests") or []
-
-            # Parse the repo name from the tag to filter relevant digests
-            try:
-                repo_name, _ = parse_repository_tag(tag)
-            except Exception:
-                repo_name = tag.split(":")[0]
-
-            # Filter RepoDigests to only those matching the current repo
-            relevant_digests = [d for d in repo_digests if d.startswith(repo_name + "@")]
-
-            # Check if the registry digest matches any of the local digests exactly
-            if any(
-                registry_digest == extract_hash(i) for i in relevant_digests
-            ):
-                return False
-            else:
-                return True
-
-    else:
-        return False
+def _check_updates(tag, installed_id):
+    """Compare registry manifests against the image actually used by the container."""
+    if not tag or not installed_id:
+        return None
+    from api.utils.docker_client import sync_docker_client
+    with sync_docker_client() as client:
+        try:
+            current = client.images.get(installed_id)
+            remote = client.images.get_registry_data(tag)
+        except APIError:
+            return None
+    repository, _ = parse_repository_tag(tag)
+    digests = {digest for item in current.attrs.get("RepoDigests") or []
+               for name, _, digest in [item.partition("@")]
+               if digest and _repository_key(name) == _repository_key(repository)}
+    manifest = (remote.attrs.get("Descriptor") or {}).get("digest")
+    if not manifest or not digests:
+        return None
+    return manifest not in digests
 
 
 def format_bytes(size):

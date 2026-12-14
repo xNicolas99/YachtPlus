@@ -9,16 +9,15 @@ from pathlib import Path
 def validate_app_name(name):
     """
     Validates that the app name is safe to use in subprocess commands.
-    Only allows alphanumeric characters, underscores, and hyphens.
+    Allows alphanumeric characters, dots, underscores and hyphens.
     """
     if not name:
         raise HTTPException(status_code=400, detail="App name cannot be empty.")
 
-    # Strictly allow only a-z, A-Z, 0-9, _, - and must start with alphanumeric
-    if not re.match(r"^[a-zA-Z0-9][a-zA-Z0-9_-]*$", name):
+    if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*", name):
         raise HTTPException(
             status_code=400,
-            detail="Invalid app name. Only alphanumeric characters, underscores, and hyphens are allowed, and must not start with a hyphen or underscore."
+            detail="Invalid service name. Use letters, digits, dots, underscores or hyphens, starting with a letter or digit."
         )
 
     return name

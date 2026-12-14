@@ -210,3 +210,9 @@ describe('saved container views', () => {
     expect(mounted.vm.removing).toBe(false);
   });
 });
+
+
+it('offers resume instead of start in a paused row', () => {
+  const menu = ApplicationsList.methods.rowActions.call({ account: { perm_start: true } }, { State: { Status: 'paused' } });
+  expect(menu.map(action => action.value)).toEqual(['unpause']);
+});

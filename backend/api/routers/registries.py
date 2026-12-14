@@ -1,9 +1,13 @@
+import re
+
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 from api.db.database import get_db
 from api.auth.jwt import get_auth_wrapper
 from api.auth.auth import auth_check
 from api.utils import registries as registry_utils
+from api.utils.image_inspect import get_image_config
+from api.utils.registry_helpers import get_registry_and_name
 
 router = APIRouter()
 
@@ -68,22 +72,34 @@ async def image_tags(
 @router.get("/inspect")
 async def inspect_image(
     image: str,
+    include_config: bool = False,
     Authorize: get_auth_wrapper = Depends(get_auth_wrapper),
     db: AsyncSession = Depends(get_db),
 ):
-    """Best-effort metadata lookup for an image (mainly DockerHub's
-    `short_description` / `description`). The deploy form uses this
-    to pre-fill a notes field. Returns an empty dict if the registry
-    couldn't be reached or the image is unknown — never a 500.
-    """
+    """Public Docker Hub metadata with optional tag-specific deployment hints."""
     # B18: auth_check verifies token + account state.
     await auth_check(Authorize)
     if not image or not image.strip():
         return {}
-    image = image.strip()
+    registry, ref = get_registry_and_name(image.strip())
+    if registry != "dockerhub" or len(ref) > 384:
+        return {}
+    repo, _, tag = ref.partition(":")
+    if (len(repo.split("/")) > 2
+            or any(not re.fullmatch(r"[a-z0-9][a-z0-9._-]*", part) for part in repo.split("/"))
+            or (tag and not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}", tag))):
+        return {}
+    if "/" not in repo:
+        repo = "library/" + repo
     import httpx
     try:
         async with httpx.AsyncClient(timeout=10.0) as client:
-            return await registry_utils.fetch_dockerhub_image_info(client, image) or {}
+            info = await registry_utils.fetch_dockerhub_image_info(client, repo) or {}
     except Exception:
-        return {}
+        info = {}
+    if include_config:
+        config = await get_image_config(ref) or {}
+        for key in ("ExposedPorts", "Volumes"):
+            if isinstance(config.get(key), dict):
+                info[key] = {name: {} for name in list(config[key])[:128]}
+    return info

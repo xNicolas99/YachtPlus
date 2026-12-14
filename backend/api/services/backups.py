@@ -133,7 +133,7 @@ def _check_tar_headers(source, deadline):
         source.seek(original)
 
 
-def normalize_archive(source, destination, *, deadline=None, strip_root=False):
+def normalize_archive(source, destination, *, deadline=None):
     """Validate and rewrite a tar stream without extracting it on this host."""
     deadline = deadline or time.monotonic() + MAX_SECONDS
     _check_tar_headers(source, deadline)
@@ -161,8 +161,7 @@ def normalize_archive(source, destination, *, deadline=None, strip_root=False):
                 total += member.size
                 if total > limit:
                     raise ValueError("Backup exceeds the configured size limit")
-                clean_name = ("/".join(parts[1:]) or ".") if strip_root else name
-                clean = tarfile.TarInfo(clean_name)
+                clean = tarfile.TarInfo(name)
                 clean.type = tarfile.DIRTYPE if member.isdir() else tarfile.REGTYPE
                 clean.size = 0 if member.isdir() else member.size
                 clean.mode = member.mode & 0o777
@@ -263,7 +262,9 @@ def _helper(client, volume, read_only):
     return client.containers.create(
         image=_helper_image(client), command=["/bin/true"], entrypoint=["/bin/true"],
         name="yachtplus-backup-" + uuid4().hex,
-        user="1000:1000", read_only=True, cap_drop=["ALL"],
+        # Docker requires a writable extraction parent for PUT /. The restore
+        # helper never runs, and validated entries are confined to data/.
+        user="1000:1000", read_only=read_only, cap_drop=["ALL"],
         security_opt=["no-new-privileges:true"], network_mode="none", pids_limit=16,
         mem_limit="64m", labels={"local.yachtplus.backup.helper": "true"},
         mounts=[docker.types.Mount(target="/data", source=volume, type="volume", read_only=read_only, no_copy=True)],
@@ -311,6 +312,25 @@ def create_backup_sync(backup_id, volume, confirm_live=False):
             helper.remove(force=True, v=False)
 
 
+def _verify_volume_root(helper, expected, deadline):
+    chunks, _ = helper.get_archive("/data", chunk_size=10240)
+    try:
+        # Docker emits the mount's short name in the first tar header.
+        header = bytearray()
+        for chunk in chunks:
+            _check_deadline(deadline)
+            header.extend(chunk)
+            if len(header) >= tarfile.BLOCKSIZE:
+                break
+        root = tarfile.TarInfo.frombuf(bytes(header[:tarfile.BLOCKSIZE]), "utf-8", "strict")
+        if (root.name != "data" or not root.isdir()
+                or (root.uid, root.gid, root.mode & 0o777) != expected):
+            raise ValueError("Restored volume owner or permissions differ from the backup")
+    finally:
+        if hasattr(chunks, "close"):
+            chunks.close()
+
+
 def restore_backup_sync(backup_id, sha256, target):
     validate_volume_name(target)
     deadline = time.monotonic() + MAX_SECONDS
@@ -318,7 +338,13 @@ def restore_backup_sync(backup_id, sha256, target):
         if hashlib.file_digest(archive, "sha256").hexdigest() != sha256:
             raise ValueError("Backup checksum verification failed")
         archive.seek(0)
-        normalize_archive(archive, normalized, deadline=deadline, strip_root=True)
+        normalize_archive(archive, normalized, deadline=deadline)
+        with tarfile.open(fileobj=normalized, mode="r|") as source:
+            root = source.next()
+            if not root or root.name != "data" or not root.isdir():
+                raise ValueError("Missing volume root metadata")
+            expected = (root.uid, root.gid, root.mode)
+        normalized.seek(0)
         with sync_docker_client() as client:
             client.api.timeout = min(getattr(client.api, "timeout", 60), 60)
             # Docker create-volume is idempotent, so a simple preflight is insufficient:
@@ -337,9 +363,11 @@ def restore_backup_sync(backup_id, sha256, target):
                 if (volume.attrs.get("Labels") or {}).get("local.yachtplus.restore.transaction") != ownership:
                     raise ValueError("Restore destination was created by another operation")
                 helper = _helper(client, target, False)
-                # Strip the validated data/ prefix and write into this mount only.
-                if not helper.put_archive("/data", normalized):
+                # Docker skips metadata for ".". Extract the validated data/
+                # entry itself and read back the mount header before success.
+                if not helper.put_archive("/", normalized):
                     raise ValueError("Docker did not accept the restore archive")
+                _verify_volume_root(helper, expected, deadline)
                 return {"volume": target}
             except Exception:
                 # Never remove an existing/unproven volume after a create-volume race.

@@ -1,6 +1,19 @@
 # AGENTS.md — orientation for coding agents
 
-Current local candidate: **3.1.4, run R-032 (2026-12-12)**, based on `cd52e96`.
+Current candidate: **3.1.5, run R-033 (2026-12-14)**, based on `7c0b28e`.
+Compose preview and save require the Docker Compose v2 CLI even when the daemon
+is offline. Both use the effective project directory and one optional override.
+File locks are supplemented by an effective project lock. The preview token
+covers the merged model. Only the service names and images are projected from
+that model. Docker restore writes the validated data/ subtree at the parent of
+the new mount in a never-started disposable helper and verifies root metadata.
+Use `YACHT_TEST_DOCKER=1 python -m pytest tests/test_docker_review_integration.py`
+from backend with an isolated Docker daemon and a local alpine:3.22 image.
+The opt-in local checks, image build, stack and migration evidence are recorded
+in CHANGELOG.md. Registry inspection accepts optional `include_config=true`
+for public Docker Hub port and volume hints. No mappings are auto-published.
+
+Previous local candidate: **3.1.4, run R-032 (2026-12-12)**, based on `cd52e96`.
 Fresh and upgraded SQLite, PostgreSQL and MySQL schemas passed locally. The
 MySQL template URL index allows up to 768 characters. The migration job now
 checks all three engines. Compose actions resolve one standard override, then
@@ -1354,6 +1367,7 @@ Kurzgedächtnis des Projekts, welcher Run was geändert hat; neueste zuerst; wir
 
 | Run | Datum | Commit | Kernänderung | Tests (Backend/Frontend) |
 |---|---|---|---|---|
+| R-033 | 2026-12-14 | dieser Commit, 3.1.5 | 18 Befunde zu Restore, Containerwechsel, Compose, Aufgaben, Updates und Bedienung | 1140 Backend + 3 Docker, 359 Frontend, 67 Skripttests, Build, SQLite und echter Stack bestanden |
 | R-032 | 2026-12-12 | dieser Commit, 3.1.4 | 17 Befunde zu Containern, Backups, Compose, Datenbanken und UI behoben | 1121/353/67, Build, drei Datenbanken, Docker-Edit, Compose und Schutztest bestanden. Laufzeit-Image wiederverwendet |
 | R-031 | 2026-12-10 | cd52e96, 3.1.3 | Backup-Upgrade nachgeprüft und SQLite-Regression ergänzt | lokal 1091/347, Build, SQLite, PostgreSQL, MySQL-Backup-Revision und Operator-Browser bestanden, MySQL-Neuinstallation mit Legacy-DDL-Fehler |
 | R-030 | 2026-12-10 | dieser Commit, 3.1.2 | Audit YP-01 bis YP-07 und rollenbezogene Container-Ansicht | lokal 1090/347, 67 Skripttests mit 91 Subtests, Build, Image, Docker/Fail2ban, TLS/WSS, Restore, Backup-Slot, Chromium Desktop/Mobil und SQLite bestanden |

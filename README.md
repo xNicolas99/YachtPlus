@@ -274,11 +274,13 @@ login again; create replacement API keys after upgrading.
 
 Compose projects support `compose.yaml`, `compose.yml`, `docker-compose.yaml`
 and `docker-compose.yml` in direct project directories. Put each project in its
-own subdirectory under `COMPOSE_DIR`. The editor shows the base file. Compose
-actions resolve it together with one standard override file, such as
+own subdirectory under `COMPOSE_DIR`. The editor shows the base file. The
+preview also lists the resolved Docker project, services and images. Compose
+actions combine the base file with one standard override file, such as
 `compose.override.yaml` or `docker-compose.override.yml`. If multiple overrides
-exist, keep only one before running an action. YAML must be valid
-before an atomic save; the existing filename is preserved. Deletion runs
+exist, keep only one before running an action. The Compose v2 CLI validates
+drafts before an atomic save. Each directory must resolve to a unique project name.
+The existing filename is preserved. Deletion runs
 `docker compose down` before removing files and retains them if shutdown fails.
 Project changes share a lock. If another action is running, wait for it to
 finish and refresh the project before retrying. Project directory symlinks
@@ -286,7 +288,9 @@ are unsupported.
 Container forms preserve explicitly empty environment values and replace all
 configured template variables within each value. When editing a container,
 YachtPlus retains host IP bindings and read-only mounts. Docker volumes are
-reattached by name from the original container.
+reattached by name from the original container. Reload stale forms if the
+original no longer exists. Stopped containers stay stopped after editing.
+Resume or stop paused containers before editing them.
 Daily automatic Compose updates are disabled by default; set
 `COMPOSE_AUTO_UPDATE=true` to opt in. Manual updates report their completed
 result instead of returning success while the job is still pending.

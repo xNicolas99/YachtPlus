@@ -85,9 +85,9 @@ async def check_app_update(app_name):
             try:
                 # _check_updates performs network I/O, run in executor
                 from api.utils.container_update import update_image_reference
-                is_updatable = await loop.run_in_executor(None, _check_updates, update_image_reference(config))
-                if is_updatable:
-                    attrs["isUpdatable"] = True
+                attrs["isUpdatable"] = await loop.run_in_executor(
+                    None, _check_updates, update_image_reference(config), attrs.get("Image")
+                )
             except Exception as e:
                 logger.warning(f"Failed to check for updates for {config.get('Image')}: {e}")
 
@@ -158,7 +158,7 @@ def public_app(attrs):
     labels = config.get("Labels") or attrs.get("Labels") or {}
     visible_labels = {
         key: value for key, value in labels.items()
-        if key in {"com.docker.compose.project", "local.yachtplus.infrastructure", "local.yachtplus.update-worker"}
+        if key in {"com.docker.compose.project", "com.docker.compose.service", "local.yachtplus.infrastructure", "local.yachtplus.update-worker"}
         or key.startswith("local.yacht.port.")
     }
     state = attrs.get("State") or {}
@@ -500,11 +500,12 @@ def _launch_app_sync(
     with sync_docker_client() as dclient:
         original = None
         if edit is True:
+            if not _id:
+                raise HTTPException(409, "Reload the container before editing.")
             try:
                 original = dclient.containers.get(_id)
             except docker.errors.NotFound:
-                # A genuinely absent original becomes a normal deployment.
-                pass
+                raise HTTPException(409, "The original container no longer exists. Reload before editing.") from None
             except docker.errors.APIError as error:
                 raise HTTPException(status_code=error.status_code or 502, detail="Cannot inspect the original container before editing.") from error
 
@@ -573,7 +574,7 @@ class AiodockerCompatWrapper:
         return [logs]
 
 
-async def app_action(app_name, action, background_tasks=None, *, allow_self_restart=False):
+async def app_action(app_name, action, background_tasks=None, *, allow_self_restart=False, refresh=True):
     async with aiodocker.Docker(url=get_settings().DOCKER_HOST) as docker:
         try:
             app = await docker.containers.get(app_name)
@@ -589,7 +590,7 @@ async def app_action(app_name, action, background_tasks=None, *, allow_self_rest
             else:
                  asyncio.create_task(_restart_by_name(c_id))
 
-            return await get_apps()
+            return await get_apps() if refresh else None
 
         assert_workload_target(c_info, get_settings().DOCKER_HOST, self_id)
         if action in {"start", "restart", "unpause"}:
@@ -613,7 +614,7 @@ async def app_action(app_name, action, background_tasks=None, *, allow_self_rest
         except aiodocker.exceptions.DockerError as exc:
             raise HTTPException(status_code=_safe_http_status(exc), detail=_docker_error_detail(exc))
 
-    return await get_apps()
+    return await get_apps() if refresh else None
 
 async def assert_existing_networks(client, attrs):
     from api.utils.docker_infrastructure import attached_networks, BUILTIN_NETWORKS, PROXY_NETWORK_LABEL
@@ -789,7 +790,7 @@ async def check_self_update():
             from api.utils.container_update import update_image_reference
             tag = update_image_reference(info["Config"])
             loop = asyncio.get_event_loop()
-            return await loop.run_in_executor(None, _check_updates, tag)
+            return await loop.run_in_executor(None, _check_updates, tag, info.get("Image"))
         except Exception as exc:
             raise HTTPException(status_code=400, detail="Docker operation failed. Check server logs for details.")
 

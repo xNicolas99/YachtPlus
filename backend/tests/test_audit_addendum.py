@@ -116,3 +116,41 @@ async def test_local_catalog_edit_does_not_lazy_load_in_async_session(db):
     db.expire_all()
     edited = await templates.replace_template_items(db, identity, [{"type": 1, "title": "Second", "image": "alpine"}])
     assert [item.title for item in edited.items] == ["Second"]
+
+
+@pytest.mark.asyncio
+async def test_stats_failure_is_distinct_from_empty_inventory_and_missing_limit(monkeypatch):
+    client = MagicMock()
+    client.close = AsyncMock()
+    monkeypatch.setattr(containers.aiodocker, "Docker", lambda **kwargs: client)
+    monkeypatch.setattr(containers, "stats_cache", {})
+    item = SimpleNamespace(id="abc", _container={"Names": ["/web"]},
+                           stats=AsyncMock(return_value=[{"memory_stats": {"usage": 123, "limit": 0}}]))
+    client.containers.list = AsyncMock(side_effect=[RuntimeError("offline"), [], [item]])
+    with pytest.raises(HTTPException) as error:
+        await containers.get_all_stats()
+    assert error.value.status_code == 503
+    assert await containers.get_all_stats() == {}
+    containers.stats_cache.clear()
+    assert (await containers.get_all_stats())["web"]["memory_percent"] is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("installed,expected", [("old", True), ("new", False), ("missing", None)])
+async def test_update_compares_running_image_not_pulled_tag(monkeypatch, installed, expected):
+    from api.actions import apps
+    from api.utils import docker_client
+    docker = MagicMock()
+    target = AsyncMock()
+    target.show.return_value = {"Image": "sha256:installed", "Config": {"Image": "alpine:3.22"}}
+    docker.return_value.__aenter__.return_value.containers.get = AsyncMock(return_value=target)
+    monkeypatch.setattr(apps.aiodocker, "Docker", docker)
+    client = MagicMock()
+    monkeypatch.setattr(docker_client, "get_sync_docker_client", lambda: client)
+    client.images.get.return_value.attrs = {"RepoDigests": [] if installed == "missing" else
+                                             ["docker.io/library/alpine@sha256:" + installed]}
+    client.images.get_registry_data.return_value.attrs = {"Descriptor": {"digest": "sha256:new"}}
+    result = await apps.check_app_update("web")
+    client.images.get.assert_called_once_with("sha256:installed")
+    client.images.get_registry_data.assert_called_once_with("alpine:3.22")
+    assert result["isUpdatable"] is expected

@@ -45,13 +45,14 @@ const source = "services:\n  web:\n    image: nginx\n";
 const preview = {
   name: "example", normalized_content: source + "    read_only: true\n", diff: "+    read_only: true\n",
   affected_services: [{ name: "web", change: "added" }], security_changes: [{ service: "web", fields: ["read_only"] }],
+  project_name: "demo", effective_services: { cache: "redis:7" },
   warnings: [], preview_token: "a".repeat(64),
 };
 function mount({ name = "_", readProject = vi.fn().mockResolvedValue({ name: "example", content: source }) } = {}) {
   const render = Vue.compile(editorSource.match(/^<template[^>]*>([\s\S]*)<\/template>/)[1]);
   const app = renderer.createApp({ ...ProjectEditor, render });
   app.provide(Vue.ssrContextKey, { modules: new Set() });
-  for (const tag of ["VCard", "VCardTitle", "VCardText", "VCardActions", "VProgressLinear", "VAlert", "VChip", "VTextField", "VBtn", "VSpacer", "VExpansionPanels", "VExpansionPanel", "VExpansionPanelText", "VCheckbox"])
+  for (const tag of ["VTable", "VCard", "VCardTitle", "VCardText", "VCardActions", "VProgressLinear", "VAlert", "VChip", "VTextField", "VBtn", "VSpacer", "VExpansionPanels", "VExpansionPanel", "VExpansionPanelText", "VCheckbox"])
     app.component(tag, { setup: (_, { attrs, slots }) => () => Vue.h(tag, attrs, slots.default?.()) });
   app.component("VDialog", { props: ["modelValue"], setup: (props, { slots }) => () => Vue.h("VDialog", { modelValue: props.modelValue }, props.modelValue ? slots.default?.() : []) });
   const route = Vue.reactive({ params: { projectName: name } });
@@ -108,6 +109,7 @@ describe("Compose change preview", () => {
     axios.post.mockResolvedValueOnce({ data: preview });
     await mounted.vm.previewChanges();
     expect(axios.post).toHaveBeenCalledExactlyOnceWith("/compose/preview", { name: "example", content: source });
+    expect(mounted.text()).toContain("redis:7");
     expect(mounted.text()).toContain("Security defaults applied");
     expect(mounted.text()).toContain("read_only");
     expect(mounted.vm.canSave).toBe(false);

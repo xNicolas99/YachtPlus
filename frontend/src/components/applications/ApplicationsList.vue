@@ -131,6 +131,8 @@
             <v-icon v-if="isInfrastructure(item)" class="mr-1" size="16" title="YachtPlus infrastructure">mdi-shield-outline</v-icon>
 
             <span class="nametext ml-1">{{ item.name }}</span>
+            <v-icon v-if="item.isUpdatable === null" size="small" class="ml-1"
+              title="Update check inconclusive" aria-label="Update check inconclusive">mdi-help-circle-outline</v-icon>
             <v-tooltip location="right"
               v-if="item.isUpdatable"
               color="primary"
@@ -281,7 +283,7 @@
 <script>
 import { containerPortLink } from "@/utils/containerLinks";
 import { mapActions, mapState } from "vuex";
-import { canOperate, isInfrastructure } from "@/utils/containerAccess";
+import { canOperate, isInfrastructure, primaryContainerAction } from "@/utils/containerAccess";
 import ContainerLogs from "@/components/ContainerLogs.vue";
 import AsyncFeature from "@/components/AsyncFeature.vue";
 import UnifiedSearch from "@/components/UnifiedSearch.vue";
@@ -482,7 +484,7 @@ export default {
       if (isInfrastructure(item)) return [];
       const running = item.State.Status === "running";
       return [
-        running ? { value: "stop", label: "Stop", icon: "mdi-stop" } : { value: "start", label: "Start", icon: "mdi-play" },
+        primaryContainerAction(item.State.Status),
         { value: "restart", label: "Restart", icon: "mdi-restart" },
         { value: "update", label: "Update", icon: "mdi-update" },
         { value: "kill", label: "Force stop", icon: "mdi-stop-circle-outline" },

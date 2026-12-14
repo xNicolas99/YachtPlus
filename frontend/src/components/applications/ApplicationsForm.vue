@@ -11,6 +11,13 @@
         <v-icon>mdi-plus</v-icon> From Template
       </v-btn>
     </h1>
+    <v-alert v-if="registryHints && registryHints.image === form.image" type="info" variant="tonal" class="mb-3">
+      <div v-if="registryHints.description">{{ registryHints.description }}</div>
+      <div v-if="registryHints.ports.length">Declared ports · {{ registryHints.ports.join(", ") }}</div>
+      <div v-if="registryHints.volumes.length">Volume paths · {{ registryHints.volumes.join(", ") }}</div>
+      <div v-if="!registryHints.ports.length && !registryHints.volumes.length">No port or volume hints available for this image.</div>
+      Choose any required port bindings and storage paths in the next steps.
+    </v-alert>
     <v-card v-if="notes" color="blue-grey darken-2" class="mb-2">
       <v-card-title>Note:</v-card-title>
       <v-card-text v-html="$sanitize(notes)"></v-card-text>
@@ -840,9 +847,9 @@
           Are you sure you want to edit this container?
         </v-card-title>
         <v-card-text>
-          This will remove the currently running container and deploy a new one
-          with the settings in this form. Please make sure your container data
-          is persistant or backed up.
+          This replaces the container using the settings in this form.
+          Stopped containers stay stopped. Existing Docker volumes are reattached.
+          Back up any data stored outside mounted volumes before continuing.
         </v-card-text>
         <v-card-actions>
           <v-spacer></v-spacer>
@@ -886,6 +893,7 @@ export default {
       notes: "",
       networks: [],
       preservedVolumes: [],
+      registryHints: null,
       editDialog: false,
       form: {
         name: "",
@@ -1205,29 +1213,19 @@ export default {
         this.form.network_mode = ""; // Default network
         this.form.network = "bridge";
 
-        // Attempt to fetch image config (ports/volumes) from backend
+        // Treat registry metadata as hints. Never publish ports or create
+        // host mounts solely because an image declares them.
         this.isLoading = true;
+        this.registryHints = { image, description: "", ports: [], volumes: [] };
         try {
-          const { data } = await axios.get('/registries/inspect', { params: { image: image } });
-          if (data) {
-            // Map Ports
-            if (data.ExposedPorts) {
-              this.form.ports = Object.keys(data.ExposedPorts).map(p => {
-                const [port, proto] = p.split('/');
-                return { cport: port, hport: port, proto: proto || 'tcp' };
-              });
-            }
-            // Map Volumes
-            if (data.Volumes) {
-              // Generate a random string for unique volume names
-              const rand = Math.random().toString(36).substring(2, 8);
-              this.form.volumes = Object.keys(data.Volumes).map(v => {
-                return { container: v, bind: `yachtplus_${namePart}_${rand}_${v.replace(/\//g, '_')}` };
-              });
-            }
-          }
-        } catch (e) {
-          console.error("Failed to inspect remote image", e);
+          const { data } = await axios.get('/registries/inspect', { params: { image, include_config: true } });
+          this.registryHints = {
+            image, description: data?.description || "",
+            ports: Object.keys(data?.ExposedPorts || {}),
+            volumes: Object.keys(data?.Volumes || {}),
+          };
+        } catch {
+          // The form remains editable during a registry outage.
         } finally {
           this.isLoading = false;
         }

@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.1.5] - 2026-12-14 15:39 CET — Run R-033 · Folgeprüfung mit 18 Befunden
+
+- **Commit** — Dieser Commit, Basis `7c0b28e`.
+- **Daten und Aktionen** — Restore überträgt und prüft Eigentümer und Modus des Volume-Stammverzeichnisses. Veraltete Bearbeitungen werden abgelehnt. Gestoppte Container bleiben gestoppt. Entrypoint, Arbeitsordner, zusätzliche Hosts und Neustartlimit bleiben erhalten. Destruktive Aufgaben lassen sich nicht pauschal wiederholen. Die Auftragsausführung benötigt keinen nachgelagerten Listenabruf.
+- **Compose** — Die CLI prüft Entwürfe vor dem Speichern. Mehrdeutige Skalare bleiben erhalten, doppelte Schlüssel werden abgewiesen. Die Vorschau zeigt wirksame Dienste und Images und berücksichtigt Overrides im Bestätigungstoken. Laufzeitsperren und Kollisionsprüfung verwenden den Docker-Projektnamen. Dienste mit Punkt werden unterstützt.
+- **Betrieb und UI** — Updateabgleich über die verwendete Image-ID. Fehler im globalen Update unterbrechen keine Folgeprojekte. Ausfälle und fehlende Speicherlimits sind erkennbar. Dienststatus über Compose-Labels, vollständige Projektdetails nach Aktionen, Fortsetzen pausierter Container und unverbindliche Registry-Hinweise.
+- **Verifiziert** — 1.140 Backend-Tests mit 13 Warnungen sowie 3 separat aktivierte Docker-Tests, 359 Frontend-Tests und 67 Skripttests bestanden. Produktionsbuild mit Bundle-Prüfung, SQLite-Neuinstallation, Downgrade auf `20261027_0003`, erneutes Upgrade und Schemaabgleich bestanden. Ruff E9/F63/F7/F82 ohne Befund. Der informative Gesamtlauf meldet 785 Hinweise.
+- **Docker** — Image 3.1.5 gebaut, Inhalt und Start geprüft. Compose-Vorschau und Speichern mit eingebauter CLI 2.29.1 bestanden. Echter Stack mit Docker-Proxy und Fail2ban einschließlich Schutzwiederherstellung bestanden. Über den Proxy blieben am Volume-Stamm 1234:2345 und 0750 sowie Inhalt und Schreibzugriff erhalten.
+- **Aufgeräumt** — Isolierter Stack, Testvolumes, temporäre Datenbank und ungenutzte YachtPlus-Buildcaches entfernt. Lokale Protokolle erhalten.
+- **Offen bei Commit** — GitHub-Prüfungen und Veröffentlichung. Keine visuelle Browserabnahme in diesem Run.
+
 ## [3.1.4] - 2026-12-12 11:46 CET — Run R-032: 17 Befunde der Projektprüfung behoben
 
 - **Commit** — Dieser Commit, Basis `cd52e96`.

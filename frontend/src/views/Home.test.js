@@ -189,3 +189,15 @@ describe('tracked dashboard actions', () => {
     expect(mounted.vm.pendingActions.web).toBeUndefined();
   });
 });
+
+
+it('resumes paused containers using the tracked action and start permission', async () => {
+  const menu = account => ContainerCard.computed.availableActions.call({ state: { Status: 'paused' }, account });
+  expect(menu({ perm_start: true }).map(x => x.value)).toEqual(['unpause']);
+  expect(menu({})).toEqual([]);
+  const { vm } = mount();
+  vm.refresh = vi.fn().mockResolvedValue(true);
+  runTrackedOperation.mockResolvedValueOnce({ status: 'succeeded' });
+  await vm.handleContainerAction('unpause', 'web');
+  expect(runTrackedOperation).toHaveBeenCalledWith(axios, { kind: 'container.action', resource: 'web', action: 'unpause' });
+});

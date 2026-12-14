@@ -58,10 +58,15 @@ def test_archive_rewrite_preserves_data_and_numeric_ownership(backup_settings):
 
 def test_restore_archive_is_relative_to_new_volume_root(backup_settings):
     output = io.BytesIO()
-    backups.normalize_archive(io.BytesIO(archive_bytes()), output, strip_root=True)
+    backups.normalize_archive(io.BytesIO(archive_bytes()), output)
     with tarfile.open(fileobj=output) as archive:
-        assert archive.getnames() == [".", "settings.txt"]
-        assert archive.extractfile("settings.txt").read() == b"example data"
+        assert archive.getnames() == ["data", "data/settings.txt"]
+    helper = MagicMock()
+    payload = output.getvalue()
+    helper.get_archive.side_effect = lambda *a, **k: (iter([payload[:100], payload[100:]]), {})
+    backups._verify_volume_root(helper, (0, 0, 0o755), float("inf"))
+    with pytest.raises(ValueError, match="permissions"):
+        backups._verify_volume_root(helper, (1234, 2345, 0o750), float("inf"))
 
 
 @pytest.mark.parametrize("name", ["/etc/passwd", "data/../escape", "other/file", "data\\file", "../data/file"])

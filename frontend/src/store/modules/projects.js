@@ -38,6 +38,12 @@ const mutations = {
   }
 };
 
+// Do not replace the active detail view with the abbreviated list payload.
+function viewingDetails(name) {
+  const route = router.currentRoute?.value;
+  return route?.name === "Project Details" && route.params.projectName === name;
+}
+
 const actions = {
   _readProjects({ commit }) {
     const url = "/compose/";
@@ -121,7 +127,8 @@ const actions = {
       await runTrackedOperation(axios, { kind: "compose.action", resource: Name, action: Action }, {
         onUpdate: task => commit("setAction", task.phase),
       });
-      await dispatch("_readProjects");
+      if (Action !== "delete" && viewingDetails(Name)) await dispatch("readProject", Name);
+      else await dispatch("_readProjects");
       await dispatch("apps/readApps", null, { root: true });
       commit("snackbar/setMessage", `${Name}: ${Action} completed.`, { root: true });
       return true;
@@ -137,13 +144,13 @@ const actions = {
     commit("setLoading", true);
     commit("setAction", Action);
     const url = `/compose/${Project}/actions/${Action}/${Name}`;
-    axios
+    return axios
       .post(url)
-      .then(response => {
-        const projects = response.data;
-        commit("setProjects", projects);
-        dispatch("apps/readApps", null, { root: true });
-        commit("snackbar/setMessage", `${Name} has been ${Action}ed.`, {
+      .then(async response => {
+        if (viewingDetails(Project)) await dispatch("readProject", Project);
+        else if (router.currentRoute?.value?.name !== "Project Details") commit("setProjects", response.data);
+        await dispatch("apps/readApps", null, { root: true });
+        commit("snackbar/setMessage", `${Name}: ${Action} completed.`, {
           root: true
         });
       })

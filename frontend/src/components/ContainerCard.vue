@@ -48,7 +48,7 @@
 
 <script>
 import { containerHealth } from "@/utils/containerViews";
-import { canOperate, isInfrastructure } from "@/utils/containerAccess";
+import { canOperate, isInfrastructure, primaryContainerAction } from "@/utils/containerAccess";
 
 export default {
   name: "ContainerCard",
@@ -64,8 +64,7 @@ export default {
     availableActions() {
       if (this.protectedTarget) return [];
       return [
-        this.state.Status === "running"
-          ? { value: "stop", icon: "mdi-stop", label: "Stop" } : { value: "start", icon: "mdi-play", label: "Start" },
+        primaryContainerAction(this.state.Status),
         { value: "restart", icon: "mdi-restart", label: "Restart" },
         { value: "remove", icon: "mdi-delete-outline", label: "Remove" },
       ].filter(action => canOperate(this.account, action.value));

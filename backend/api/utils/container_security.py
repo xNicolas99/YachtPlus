@@ -42,7 +42,7 @@ def secure_compose_content(content):
     service to make an incompatible image start.
     """
     try:
-        from api.utils.yaml_loader import load_yaml
+        from api.utils.yaml_loader import load_compose_yaml as load_yaml
         document = load_yaml(content)
     except yaml.YAMLError:
         raise HTTPException(422, "Compose content must be valid YAML.") from None
